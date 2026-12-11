@@ -1,0 +1,33 @@
+# Python
+__pycache__/
+*.py[cod]
+*.so
+*.egg-info/
+build/
+dist/
+.venv/
+venv/
+env/
+
+# Type checker / test caches
+.mypy_cache/
+.pyright/
+.pytest_cache/
+.ruff_cache/
+.coverage
+htmlcov/
+
+# Environment and local secrets
+.env
+.env.*
+*.log
+
+# Editor / OS
+.vscode/
+.idea/
+.DS_Store
+Thumbs.db
+
+# Tool state
+.freebuff/
+.gradio/
