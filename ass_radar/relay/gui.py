@@ -34,6 +34,10 @@ LERP_EPSILON = 0.01
 POLL_INTERVAL_MS = 33
 GAMEPAD_SNAPSHOT_TIMEOUT_SECONDS = 1.0
 GATHER_TIMEOUT_SECONDS = 30.0
+GATHER_CLUSTER_RADIUS = 1.0
+GATHER_CONFIRM_SECONDS = 2.0
+GATHER_MAX_PRESSES = 3
+GATHER_NUDGE_SECONDS = 0.25
 POST_GATHER_DELAY_SECONDS = 2.0
 GRID_MAX_SIZE = 200
 FINAL_APPROACH_CELLS = 2.0
@@ -103,6 +107,9 @@ class RadarGui:
         self._last_snapshot_received_at: float | None = None
         self._gather_target: dict[str, Any] | None = None
         self._gather_deadline: float | None = None
+        self._gather_cluster_ids: set[Any] = set()
+        self._gather_presses = 0
+        self._gather_next_press_at: float | None = None
         self._remount_deadline: float | None = None
         self._under_attack_alert_active = False
 
@@ -303,6 +310,10 @@ class RadarGui:
         self._auto_move_enabled = False
         self._auto_move_phase = "travel"
         self._gather_target = None
+        self._gather_deadline = None
+        self._gather_cluster_ids = set()
+        self._gather_presses = 0
+        self._gather_next_press_at = None
         self._auto_move_button.configure(text="Start auto move")
         self.set_status(status)
 
@@ -326,25 +337,68 @@ class RadarGui:
             return
         self._gather_target = dict(target)
         self._gather_deadline = time.monotonic() + GATHER_TIMEOUT_SECONDS
+        self._gather_cluster_ids = self._gather_cluster_ids_for(snapshot, target)
+        self._gather_presses = 1
+        self._gather_next_press_at = time.monotonic() + GATHER_CONFIRM_SECONDS
         self._auto_move_phase = "gathering"
         self.set_status(f"Gathering {_resource_label(target)}")
 
-    def _resource_target_still_present(self, resources: list[dict[str, Any]]) -> bool:
-        target = self._gather_target
-        if target is None:
-            return False
-        target_id = target.get("id")
-        if target_id is not None:
-            return any(resource.get("id") == target_id for resource in resources)
+    def _gather_cluster(
+        self, snapshot: dict[str, Any], target: dict[str, Any]
+    ) -> list[dict[str, Any]]:
+        """Return every resource that sits on the same spot as ``target``."""
+        resources = snapshot.get("resources") or []
         target_x = float(target.get("x", 0.0))
         target_y = float(target.get("y", 0.0))
-        return any(
-            math.hypot(
+        return [
+            resource
+            for resource in resources
+            if math.hypot(
                 float(resource.get("x", 0.0)) - target_x,
                 float(resource.get("y", 0.0)) - target_y,
-            ) <= 0.5
-            for resource in resources
-        )
+            )
+            <= GATHER_CLUSTER_RADIUS
+        ]
+
+    def _gather_cluster_ids_for(
+        self, snapshot: dict[str, Any], target: dict[str, Any]
+    ) -> set[Any]:
+        return {
+            resource.get("id")
+            for resource in self._gather_cluster(snapshot, target)
+            if resource.get("id") is not None
+        }
+
+    def _cell_size(self) -> float:
+        bounds = self._map_alignment.active_bounds
+        return max(float(bounds.extent) / max(float(self._grid_width), 1.0), 1e-6)
+
+    def _press_gather_with_nudge(
+        self, snapshot: dict[str, Any], target: dict[str, Any]
+    ) -> bool:
+        """Step a little toward the target and press the gather button again."""
+        gamepad = self._virtual_gamepad
+        if gamepad is None:
+            return False
+        local_player = snapshot.get("localPlayer") or {}
+        dx = float(target.get("x", 0.0)) - float(local_player.get("x", 0.0))
+        dy = float(target.get("y", 0.0)) - float(local_player.get("y", 0.0))
+        dirs: list[str] = []
+        if abs(dx) > 0.05:
+            dirs.append("right" if dx > 0.0 else "left")
+        if abs(dy) > 0.05:
+            dirs.append("down" if dy > 0.0 else "up")
+        try:
+            if dirs:
+                gamepad.set_directions(dirs, speed=0.5)
+                time.sleep(GATHER_NUDGE_SECONDS)
+            gamepad.release()
+            self._check_under_attack_after_arrival(snapshot)
+            gamepad.press_right_bumper()
+        except (OSError, RuntimeError, tk.TclError) as exc:
+            self._stop_auto_move(f"Auto gathering stopped: {exc}")
+            return False
+        return True
 
     def _start_post_gather(self) -> None:
         gamepad = self._virtual_gamepad
@@ -356,6 +410,9 @@ class RadarGui:
                 self._stop_auto_move(f"Post-gather action failed: {exc}")
                 return
         self._auto_move_phase = "post_gather"
+        self._gather_cluster_ids = set()
+        self._gather_presses = 0
+        self._gather_next_press_at = None
         self._remount_deadline = time.monotonic() + POST_GATHER_DELAY_SECONDS
         self.set_status("Resource depleted; preparing next target")
 
@@ -377,10 +434,55 @@ class RadarGui:
             return
 
         self._check_under_attack_after_arrival(snapshot)
-        resources = snapshot.get("resources") or []
-        depleted = not self._resource_target_still_present(resources)
-        timed_out = self._gather_deadline is not None and time.monotonic() >= self._gather_deadline
-        if depleted or timed_out:
+        target = self._gather_target
+        if target is None:
+            return
+
+        # Several resources can sit on one spot and the game may grab a
+        # neighbour. Treat the whole cluster as the target, so any node that
+        # disappears counts as a successful gather.
+        cluster = self._gather_cluster(snapshot, target)
+        current_ids = {
+            resource.get("id") for resource in cluster if resource.get("id") is not None
+        }
+        if self._gather_cluster_ids:
+            gathered = bool(self._gather_cluster_ids - current_ids)
+        else:
+            gathered = not cluster
+        if gathered:
+            self._start_post_gather()
+            return
+
+        # Only press again when the character is not in reach, so a long
+        # harvest in progress is never restarted.
+        local_player = snapshot.get("localPlayer") or {}
+        target_distance = math.hypot(
+            float(target.get("x", 0.0)) - float(local_player.get("x", 0.0)),
+            float(target.get("y", 0.0)) - float(local_player.get("y", 0.0)),
+        )
+        in_reach = target_distance <= 2.0 * ARRIVAL_RADIUS_CELLS * self._cell_size()
+
+        now = time.monotonic()
+        press_due = self._gather_next_press_at is not None and now >= self._gather_next_press_at
+        if press_due and not in_reach and self._gather_presses < GATHER_MAX_PRESSES:
+            self._gather_presses += 1
+            self._gather_next_press_at = now + GATHER_CONFIRM_SECONDS
+            if not self._press_gather_with_nudge(snapshot, target):
+                return
+            self.set_status(
+                f"Gathering {_resource_label(target)} "
+                f"(press {self._gather_presses}/{GATHER_MAX_PRESSES})"
+            )
+            return
+
+        if press_due and not in_reach and self._gather_presses >= GATHER_MAX_PRESSES:
+            self._stop_auto_move(
+                f"Auto movement stopped: could not reach {_resource_label(target)}"
+            )
+            return
+
+        timed_out = self._gather_deadline is not None and now >= self._gather_deadline
+        if timed_out:
             self._start_post_gather()
 
     def recompute_path(self) -> None:
