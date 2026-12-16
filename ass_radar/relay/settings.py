@@ -15,11 +15,6 @@ SETTINGS_DIR = Path.home() / ".ass_radar"
 SETTINGS_FILE = SETTINGS_DIR / "settings.json"
 
 
-def settings_path() -> Path:
-    """Return the default settings file path."""
-    return SETTINGS_FILE
-
-
 def load_settings(path: Path | None = None) -> dict[str, Any]:
     """Return the saved settings, or an empty dict when there are none."""
     target = path or SETTINGS_FILE

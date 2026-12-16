@@ -682,7 +682,6 @@ def launch_game(explicit_path: Path | None = None) -> tuple[Path, subprocess.Pop
 SETTINGS_DIR = Path.home() / ".ass_radar"
 SETTINGS_FILE = SETTINGS_DIR / "settings.json"
 
-def settings_path() -> Path
 def load_settings(path: Path | None = None) -> dict[str, Any]
 def save_settings(values: dict[str, Any], path: Path | None = None) -> bool
 ```

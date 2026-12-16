@@ -807,7 +807,6 @@ class ValueSlider(tk.Canvas):
 
     def _redraw(self) -> None:
         self.delete("all")
-        width = max(self.winfo_width(), 16)
         height = max(self.winfo_height(), 8)
         middle = height / 2.0
         left, right = self._track_bounds()

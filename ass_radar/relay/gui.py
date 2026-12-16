@@ -30,12 +30,7 @@ from ass_radar.relay.casting import DEFAULT_ROTATION, CastSpec, CooldownTracker
 from ass_radar.relay import defense as defense_rules
 from ass_radar.relay.game_launcher import bring_game_to_front, launch_game
 from ass_radar.relay.gamepad import VirtualXboxGamepad
-from ass_radar.relay.market_feed import (
-    MARKET_FEED,
-    flips,
-    format_flip_row,
-    format_offer_row,
-)
+from ass_radar.relay.market_feed import MARKET_FEED
 from ass_radar.relay.market_tab import MARKET_MIN_PROFIT_MIN, MarketTabMixin
 from ass_radar.relay.map_alignment import (
     BASE_SCALE_PER_ZOOM,
@@ -281,6 +276,9 @@ DEFENSE_DISMOUNT_TIMEOUT_SECONDS = 1.5
 # between retreat and fight on every tick.
 DEFENSE_RETREAT_HOLD_SECONDS = 1.0
 DEFENSE_RETREAT_COOLDOWN_SECONDS = 1.5
+# A retreat direction must stay in walkable cells for this many route cells,
+# so the character does not run into a no-walk zone or a wall.
+RETREAT_LOOKAHEAD_CELLS = 4
 # The window keeps at least the size the app already enforced. A saved size or
 # position outside the screen is corrected at start, so the window is never
 # lost or tiny.
@@ -323,17 +321,11 @@ SETTINGS_SECTIONS: tuple[str, ...] = (
 RAIL_BLOCKS_SETTING = "rail_blocks"
 RAIL_OPEN_MARK = "▾"
 RAIL_CLOSED_MARK = "▸"
-# The MARKET card redraws at most twice a second, and only while its switch is
-# on and the card is open.
-MARKET_WATCH_REDRAW_MS = 500
-# The FLIPS card shows the best rows first, and at most this many.
-MAX_FLIP_ROWS = 100
 MARKET_TAX_MIN = 4
 MARKET_TAX_MAX = 8
 MARKET_TAX_DEFAULT = 8
 MARKET_PREMIUM_TAX = 4
 MARKET_MIN_PROFIT_MAX = 10_000_000
-MARKET_MIN_PROFIT_STEP = 10_000
 
 
 def _rounded_rect_points(
@@ -604,21 +596,7 @@ class RadarGui(MarketTabMixin):
         self._market_tax = tk.IntVar(value=MARKET_TAX_DEFAULT)
         self._market_min_profit = tk.IntVar(value=MARKET_MIN_PROFIT_MIN)
         self._market_premium = tk.BooleanVar(value=False)
-        self._market_text: tk.Text | None = None
-        self._market_summary_text: tk.Text | None = None
-        self._market_offers_text: tk.Text | None = None
-        self._market_card_body: tk.Frame | None = None
-        self._market_card_chevron: tk.Label | None = None
-        self._market_card_open = False
         self._market_tick_after: str | None = None
-        self._market_lines_shown: tuple[str, ...] = ()
-        self._market_summary_shown: tuple[str, ...] = ()
-        self._market_offers_shown: tuple[str, ...] = ()
-        self._flips_text: tk.Text | None = None
-        self._flips_card_body: tk.Frame | None = None
-        self._flips_card_chevron: tk.Label | None = None
-        self._flips_card_open = False
-        self._flips_shown: tuple[str, ...] = ()
         self._market_watch_was_on = False
         self._init_market_tab_state()
         self._sound_var = tk.StringVar(value=SOUND_LABELS[DEFAULT_SOUND])
@@ -1753,192 +1731,6 @@ class RadarGui(MarketTabMixin):
         ).pack(anchor="w", pady=(4, 0))
         self._bind_settings_wheel(canvas)
 
-    def _build_market_card(self, parent: tk.Misc) -> None:
-        """Build the MARKET card at the bottom of the tab, closed by default."""
-        card = RoundedFrame(
-            parent, fill=PANEL_BG, border=BORDER_SOFT, radius=RADIUS_LG
-        )
-        card.pack(side=tk.TOP, fill=tk.X, pady=(0, 10))
-        header = tk.Frame(card, bg=PANEL_BG, cursor="hand2")
-        header.pack(side=tk.TOP, fill=tk.X, padx=12, pady=(9, 6))
-        chevron = tk.Label(
-            header,
-            text=RAIL_CLOSED_MARK,
-            bg=PANEL_BG,
-            fg=TEXT_FAINT,
-            font=FONT_TINY,
-            cursor="hand2",
-        )
-        chevron.pack(side=tk.LEFT)
-        title = tk.Label(
-            header,
-            text="MARKET",
-            bg=PANEL_BG,
-            fg=TEXT_FAINT,
-            font=FONT_SECTION,
-            cursor="hand2",
-        )
-        title.pack(side=tk.LEFT, padx=(5, 0))
-        dump_label = tk.Label(
-            header,
-            text=f"dump: {MARKET_WATCH.dump_path}",
-            bg=PANEL_BG,
-            fg=TEXT_FAINT,
-            font=FONT_TINY,
-            cursor="hand2",
-        )
-        dump_label.pack(side=tk.RIGHT, padx=(8, 0))
-        for widget in (header, chevron, title, dump_label):
-            widget.bind("<Button-1>", lambda _event: self._toggle_market_card())
-        body = tk.Frame(card, bg=PANEL_BG)
-        summary_field = RoundedField(
-            body, fill=FIELD_BG, border=BORDER, radius=RADIUS_MD
-        )
-        summary_field.pack(fill=tk.X, padx=12, pady=(0, 6))
-        summary_row = tk.Frame(summary_field.body, bg=FIELD_BG)
-        summary_row.pack(fill=tk.BOTH, expand=True)
-        summary_text = tk.Text(
-            summary_row,
-            height=6,
-            wrap=tk.NONE,
-            bg=FIELD_BG,
-            fg=TEXT_DIM,
-            insertbackground=TEXT,
-            relief=tk.FLAT,
-            bd=0,
-            highlightthickness=0,
-            highlightbackground=FIELD_BG,
-            highlightcolor=FIELD_BG,
-            font=FONT_MONO,
-            state=tk.DISABLED,
-        )
-        summary_scroll = ttk.Scrollbar(
-            summary_row,
-            orient="vertical",
-            style="Dark.Vertical.TScrollbar",
-            command=summary_text.yview,
-        )
-        summary_text.configure(yscrollcommand=summary_scroll.set)
-        summary_scroll.pack(side=tk.RIGHT, fill=tk.Y)
-        summary_text.pack(side=tk.LEFT, fill=tk.BOTH, expand=True)
-        offers_field = RoundedField(
-            body, fill=FIELD_BG, border=BORDER, radius=RADIUS_MD
-        )
-        offers_field.pack(fill=tk.BOTH, expand=True, padx=12, pady=(0, 6))
-        offers_row = tk.Frame(offers_field.body, bg=FIELD_BG)
-        offers_row.pack(fill=tk.BOTH, expand=True)
-        offers_text = tk.Text(
-            offers_row,
-            height=8,
-            wrap=tk.NONE,
-            bg=FIELD_BG,
-            fg=TEXT,
-            insertbackground=TEXT,
-            relief=tk.FLAT,
-            bd=0,
-            highlightthickness=0,
-            highlightbackground=FIELD_BG,
-            highlightcolor=FIELD_BG,
-            font=FONT_MONO,
-            state=tk.DISABLED,
-        )
-        offers_scroll = ttk.Scrollbar(
-            offers_row,
-            orient="vertical",
-            style="Dark.Vertical.TScrollbar",
-            command=offers_text.yview,
-        )
-        offers_text.configure(yscrollcommand=offers_scroll.set)
-        offers_scroll.pack(side=tk.RIGHT, fill=tk.Y)
-        offers_text.pack(side=tk.LEFT, fill=tk.BOTH, expand=True)
-        field = RoundedField(body, fill=FIELD_BG, border=BORDER, radius=RADIUS_MD)
-        field.pack(fill=tk.BOTH, expand=True, padx=12, pady=(0, 8))
-        row = tk.Frame(field.body, bg=FIELD_BG)
-        row.pack(fill=tk.BOTH, expand=True)
-        text = tk.Text(
-            row,
-            height=10,
-            wrap=tk.NONE,
-            bg=FIELD_BG,
-            fg=TEXT,
-            insertbackground=TEXT,
-            relief=tk.FLAT,
-            bd=0,
-            highlightthickness=0,
-            highlightbackground=FIELD_BG,
-            highlightcolor=FIELD_BG,
-            font=FONT_MONO,
-            state=tk.DISABLED,
-        )
-        scrollbar = ttk.Scrollbar(
-            row, orient="vertical", style="Dark.Vertical.TScrollbar", command=text.yview
-        )
-        text.configure(yscrollcommand=scrollbar.set)
-        scrollbar.pack(side=tk.RIGHT, fill=tk.Y)
-        text.pack(side=tk.LEFT, fill=tk.BOTH, expand=True)
-        actions = tk.Frame(body, bg=PANEL_BG)
-        actions.pack(fill=tk.X, padx=12, pady=(0, 10))
-        tk.Label(
-            actions,
-            text="Newest line at the bottom. Read-only.",
-            bg=PANEL_BG,
-            fg=TEXT_FAINT,
-            font=FONT_TINY,
-        ).pack(side=tk.LEFT)
-        HoverButton(
-            actions,
-            text="Clear",
-            command=self._clear_market_lines,
-            bg=FIELD_BG,
-            fg=TEXT,
-            border=BORDER,
-            hover_bg=FIELD_HOVER,
-            hover_fg=ACCENT_BRIGHT,
-            font=FONT_TINY,
-            padx=12,
-            pady=5,
-            radius=RADIUS_SM,
-        ).pack(side=tk.RIGHT)
-        HoverButton(
-            actions,
-            text="Save market dump",
-            command=self._save_market_dump,
-            bg=FIELD_BG,
-            fg=TEXT,
-            border=BORDER,
-            hover_bg=FIELD_HOVER,
-            hover_fg=ACCENT_BRIGHT,
-            font=FONT_TINY,
-            padx=12,
-            pady=5,
-            radius=RADIUS_SM,
-        ).pack(side=tk.RIGHT, padx=(0, 8))
-        self._market_card_body = body
-        self._market_card_chevron = chevron
-        self._market_text = text
-        self._market_summary_text = summary_text
-        self._market_offers_text = offers_text
-
-    def _toggle_market_card(self) -> None:
-        """Open or close the MARKET card without moving any other card."""
-        self._market_card_open = not self._market_card_open
-        body = self._market_card_body
-        if body is not None:
-            if self._market_card_open:
-                body.pack(side=tk.TOP, fill=tk.X)
-            else:
-                body.pack_forget()
-        chevron = self._market_card_chevron
-        if chevron is not None:
-            chevron.configure(
-                text=RAIL_OPEN_MARK if self._market_card_open else RAIL_CLOSED_MARK
-            )
-        if self._market_card_open:
-            self._market_lines_shown = ()
-            self._market_summary_shown = ()
-            self._market_offers_shown = ()
-            self._render_market_lines()
-
     def _on_market_watch_changed(self) -> None:
         """Turn the shared market watch on or off and save the switch."""
         self._sync_market_watch()
@@ -1963,33 +1755,6 @@ class RadarGui(MarketTabMixin):
         """Refresh the MARKET tab log while the watch is on."""
         self._market_tab_tick()
 
-    def _render_market_lines(self) -> None:
-        """Show the code summary and the newest lines in the MARKET card."""
-        text = getattr(self, "_market_text", None)
-        if text is None or not getattr(self, "_market_card_open", False):
-            return
-        summary = tuple(MARKET_WATCH.summary_lines())
-        if summary != getattr(self, "_market_summary_shown", ()):
-            self._market_summary_shown = summary
-            self._write_market_text(
-                getattr(self, "_market_summary_text", None), "\n".join(summary)
-            )
-        offers = tuple(
-            format_offer_row(offer) for offer in MARKET_FEED.offers()[-200:]
-        )
-        if offers != getattr(self, "_market_offers_shown", ()):
-            self._market_offers_shown = offers
-            offers_body = "\n".join(offers) if offers else "No offers yet."
-            self._write_market_text(
-                getattr(self, "_market_offers_text", None), offers_body, scroll=True
-            )
-        lines = tuple(MARKET_WATCH.lines())
-        if lines == self._market_lines_shown:
-            return
-        self._market_lines_shown = lines
-        body = "\n".join(lines) if lines else "No market lines yet."
-        self._write_market_text(text, body, scroll=True)
-
     def _write_market_text(
         self, widget: tk.Text | None, body: str, *, scroll: bool = False
     ) -> None:
@@ -2006,17 +1771,6 @@ class RadarGui(MarketTabMixin):
         except tk.TclError:
             return
 
-    def _clear_market_lines(self) -> None:
-        """Empty the market watch buffer, the offers and the card."""
-        MARKET_WATCH.clear()
-        MARKET_FEED.clear()
-        self._market_lines_shown = ()
-        self._market_summary_shown = ()
-        self._market_offers_shown = ()
-        self._flips_shown = ()
-        self._render_market_lines()
-        self._render_flips()
-
     def _save_market_dump(self) -> None:
         """Write the detail lines to a timestamped file and show the path."""
         path = MARKET_WATCH.save_dump()
@@ -2024,168 +1778,6 @@ class RadarGui(MarketTabMixin):
             self.set_status("Could not save the market dump")
             return
         self.set_status(f"Market dump saved: {path}")
-
-    def _build_flips_card(self, parent: tk.Misc) -> None:
-        """Build the FLIPS card at the bottom of the tab, closed by default."""
-        card = RoundedFrame(
-            parent, fill=PANEL_BG, border=BORDER_SOFT, radius=RADIUS_LG
-        )
-        card.pack(side=tk.TOP, fill=tk.X, pady=(0, 10))
-        header = tk.Frame(card, bg=PANEL_BG, cursor="hand2")
-        header.pack(side=tk.TOP, fill=tk.X, padx=12, pady=(9, 6))
-        chevron = tk.Label(
-            header,
-            text=RAIL_CLOSED_MARK,
-            bg=PANEL_BG,
-            fg=TEXT_FAINT,
-            font=FONT_TINY,
-            cursor="hand2",
-        )
-        chevron.pack(side=tk.LEFT)
-        title = tk.Label(
-            header,
-            text="FLIPS",
-            bg=PANEL_BG,
-            fg=TEXT_FAINT,
-            font=FONT_SECTION,
-            cursor="hand2",
-        )
-        title.pack(side=tk.LEFT, padx=(5, 0))
-        for widget in (header, chevron, title):
-            widget.bind("<Button-1>", lambda _event: self._toggle_flips_card())
-        body = tk.Frame(card, bg=PANEL_BG)
-        field = RoundedField(body, fill=FIELD_BG, border=BORDER, radius=RADIUS_MD)
-        field.pack(fill=tk.BOTH, expand=True, padx=12, pady=(0, 8))
-        row = tk.Frame(field.body, bg=FIELD_BG)
-        row.pack(fill=tk.BOTH, expand=True)
-        text = tk.Text(
-            row,
-            height=10,
-            wrap=tk.NONE,
-            bg=FIELD_BG,
-            fg=TEXT,
-            insertbackground=TEXT,
-            relief=tk.FLAT,
-            bd=0,
-            highlightthickness=0,
-            highlightbackground=FIELD_BG,
-            highlightcolor=FIELD_BG,
-            font=FONT_MONO,
-            state=tk.DISABLED,
-        )
-        scrollbar = ttk.Scrollbar(
-            row, orient="vertical", style="Dark.Vertical.TScrollbar", command=text.yview
-        )
-        text.configure(yscrollcommand=scrollbar.set)
-        scrollbar.pack(side=tk.RIGHT, fill=tk.Y)
-        text.pack(side=tk.LEFT, fill=tk.BOTH, expand=True)
-        tax_row = tk.Frame(body, bg=PANEL_BG)
-        tax_row.pack(fill=tk.X, padx=12, pady=(0, 6))
-        tk.Label(
-            tax_row, text="Market tax", bg=PANEL_BG, fg=TEXT_DIM, font=FONT_TINY
-        ).pack(side=tk.LEFT)
-        tax_field = RoundedField(tax_row, fill=FIELD_BG, border=BORDER, radius=RADIUS_MD)
-        tax_field.pack(side=tk.RIGHT)
-        tax_spinbox = tk.Spinbox(
-            tax_field.body,
-            textvariable=self._market_tax,
-            from_=MARKET_TAX_MIN,
-            to=MARKET_TAX_MAX,
-            increment=1,
-            width=5,
-            justify="right",
-            font=FONT_MONO,
-            bg=FIELD_BG,
-            fg=TEXT,
-            buttonbackground=FIELD_BG,
-            insertbackground=TEXT,
-            relief=tk.FLAT,
-            bd=0,
-            highlightthickness=0,
-            highlightbackground=FIELD_BG,
-            highlightcolor=FIELD_BG,
-            activebackground=FIELD_HOVER,
-            command=self._on_flip_setting_changed,
-        )
-        tax_spinbox.pack(fill=tk.BOTH, expand=True)
-        tax_spinbox.bind("<FocusOut>", self._on_flip_setting_changed)
-        tax_spinbox.bind("<Return>", self._on_flip_setting_changed)
-        profit_row = tk.Frame(body, bg=PANEL_BG)
-        profit_row.pack(fill=tk.X, padx=12, pady=(0, 6))
-        tk.Label(
-            profit_row, text="Min profit", bg=PANEL_BG, fg=TEXT_DIM, font=FONT_TINY
-        ).pack(side=tk.LEFT)
-        profit_field = RoundedField(
-            profit_row, fill=FIELD_BG, border=BORDER, radius=RADIUS_MD
-        )
-        profit_field.pack(side=tk.RIGHT)
-        profit_spinbox = tk.Spinbox(
-            profit_field.body,
-            textvariable=self._market_min_profit,
-            from_=0,
-            to=MARKET_MIN_PROFIT_MAX,
-            increment=MARKET_MIN_PROFIT_STEP,
-            width=10,
-            justify="right",
-            font=FONT_MONO,
-            bg=FIELD_BG,
-            fg=TEXT,
-            buttonbackground=FIELD_BG,
-            insertbackground=TEXT,
-            relief=tk.FLAT,
-            bd=0,
-            highlightthickness=0,
-            highlightbackground=FIELD_BG,
-            highlightcolor=FIELD_BG,
-            activebackground=FIELD_HOVER,
-            command=self._on_flip_setting_changed,
-        )
-        profit_spinbox.pack(fill=tk.BOTH, expand=True)
-        profit_spinbox.bind("<FocusOut>", self._on_flip_setting_changed)
-        profit_spinbox.bind("<Return>", self._on_flip_setting_changed)
-        premium_row = tk.Frame(body, bg=PANEL_BG)
-        premium_row.pack(fill=tk.X, padx=12, pady=(0, 10))
-        self._check_button(
-            premium_row,
-            "Premium",
-            self._market_premium,
-            self._on_market_premium_changed,
-        ).pack(side=tk.LEFT)
-        tk.Label(
-            premium_row,
-            text="4% sales tax instead of 8%",
-            bg=PANEL_BG,
-            fg=TEXT_FAINT,
-            font=FONT_TINY,
-        ).pack(side=tk.LEFT, padx=(8, 0))
-        self._flips_card_body = body
-        self._flips_card_chevron = chevron
-        self._flips_text = text
-
-    def _toggle_flips_card(self) -> None:
-        """Open or close the FLIPS card without moving any other card."""
-        self._flips_card_open = not self._flips_card_open
-        body = self._flips_card_body
-        if body is not None:
-            if self._flips_card_open:
-                body.pack(side=tk.TOP, fill=tk.X)
-            else:
-                body.pack_forget()
-        chevron = self._flips_card_chevron
-        if chevron is not None:
-            chevron.configure(
-                text=RAIL_OPEN_MARK if self._flips_card_open else RAIL_CLOSED_MARK
-            )
-        if self._flips_card_open:
-            self._flips_shown = ()
-            self._render_flips()
-
-    def _on_flip_setting_changed(self, _event: Any = None) -> None:
-        """Clamp the flip controls, redraw the rows and save the settings."""
-        self._market_tax.set(self._market_tax_value())
-        self._market_min_profit.set(self._market_min_profit_value())
-        self._render_flips()
-        self._schedule_settings_save()
 
     def _on_market_premium_changed(self) -> None:
         """Set the sales tax to 4% with Premium, and 8% without it."""
@@ -2210,31 +1802,6 @@ class RadarGui(MarketTabMixin):
         except (tk.TclError, ValueError):
             return MARKET_MIN_PROFIT_MIN
         return max(MARKET_MIN_PROFIT_MIN, min(MARKET_MIN_PROFIT_MAX, value))
-
-    def _render_flips(self) -> None:
-        """Show the flips, highest total profit first, in the FLIPS card."""
-        text = getattr(self, "_flips_text", None)
-        if text is None or not getattr(self, "_flips_card_open", False):
-            return
-        try:
-            market_flip_list = flips(
-                MARKET_FEED.offers(),
-                self._market_tax_value() / 100.0,
-                float(self._market_min_profit_value()),
-                now_ms=int(time.time() * 1000),
-                setup_fee=bool(self._market_setup_fee.get()),
-                max_age_minutes=self._market_max_age_value(),
-            )
-        except Exception:
-            market_flip_list = []
-        rows = tuple(
-            format_flip_row(item) for item in market_flip_list[:MAX_FLIP_ROWS]
-        )
-        if rows == getattr(self, "_flips_shown", ()):
-            return
-        self._flips_shown = rows
-        body = "\n".join(rows) if rows else "No flips yet."
-        self._write_market_text(text, body)
 
     def _bind_settings_wheel(self, widget: tk.Misc) -> None:
         """Send the wheel to the SETTINGS tab scroll while the pointer is over it."""
@@ -4414,8 +3981,8 @@ class RadarGui(MarketTabMixin):
         """Return the closest mob inside the alert range, or None."""
         local_player = snapshot.get("localPlayer") or {}
         try:
-            lpx = float(local_player.get("x"))
-            lpy = float(local_player.get("y"))
+            float(local_player.get("x"))
+            float(local_player.get("y"))
         except (TypeError, ValueError):
             return None
         closest: dict[str, Any] | None = None
@@ -4426,22 +3993,6 @@ class RadarGui(MarketTabMixin):
                 closest = mob
                 closest_distance = distance
         return closest
-
-    def _live_fight_mob(self, snapshot: dict[str, Any]) -> dict[str, Any] | None:
-        """Return the fight target from the live feed, or None when gone.
-
-        A player can be an attacker too, so both the mob and player buckets
-        are checked.
-        """
-        target_id = getattr(self, "_fight_target_id", None)
-        if target_id is None:
-            return None
-        own_id = (snapshot.get("localPlayer") or {}).get("id")
-        for bucket in ("mobs", "players"):
-            for marker in snapshot.get(bucket) or []:
-                if marker.get("id") == target_id and marker.get("id") != own_id:
-                    return marker
-        return None
 
     def _health_is_normal(self, local_player: dict[str, Any], now: float) -> bool:
         """Return True when the health stayed normal for a short time."""
@@ -4693,10 +4244,8 @@ class RadarGui(MarketTabMixin):
         local_player = snapshot.get("localPlayer") or {}
         now = time.monotonic()
         feed = defense_rules.combat_feed(snapshot)
-        in_combat = defense_rules.feed_in_combat(feed)
         attackers = defense_rules.feed_attackers(feed)
         under_attack = bool(local_player.get("underAttack"))
-        has_ages = defense_rules.feed_has_attacker_ages(feed)
         auto_defense = self._auto_defense_on()
         if auto_defense:
             near_hostiles = self._near_hostiles(snapshot)
@@ -4910,13 +4459,16 @@ class RadarGui(MarketTabMixin):
         recent = self._defense_recent_attacker_ids(feed, now)
         # Prefer the marker of a recent attacker. Only a fresh hit may fall
         # back to the closest hostile when the recorded id has no marker of
-        # its own. An idle mob nearby is never a defense target.
+        # its own. An idle mob nearby is never a new defense target.
+        current_id = getattr(self, "_defense_target_id", None)
         matched = [target for target in near if target["id"] in recent]
         if matched:
             near = matched
         elif not self._defense_fresh_hit(snapshot, feed, now):
+            for target in near:
+                if target["id"] == current_id:
+                    return target
             return None
-        current_id = getattr(self, "_defense_target_id", None)
         for target in near:
             if target["id"] == current_id:
                 return target
@@ -5037,6 +4589,7 @@ class RadarGui(MarketTabMixin):
         self._defense_retreat_kind = None
         self._defense_retreat_reason = ""
         self._defense_retreat_dirs = []
+        ability_ready_at = getattr(self, "_ability_ready_at", None)
         self._defense_dismounted_by_defense = False
         self._defense_potion_at = None
         self._defense_status_text = None
@@ -5095,6 +4648,9 @@ class RadarGui(MarketTabMixin):
             self._gather_wrong_next_at = None
             self._gather_check_logged = None
             self._clear_ability_node()
+            # The dismount ability cooldown from the node start still runs
+            # while auto defense and its retreat use the ability.
+            self._ability_ready_at = ability_ready_at
             self._auto_move_phase = "travel"
             self._target_resource = target
         elif target is not None:
@@ -5240,15 +4796,18 @@ class RadarGui(MarketTabMixin):
                 self._defense_status_text = None
                 self._defense_retreat_until = now + DEFENSE_RETREAT_HOLD_SECONDS
                 threats = attackers or near
-                self._defense_retreat_dirs = defense_rules.retreat_directions(
+                self._defense_retreat_dirs = self._retreat_directions(
                     snapshot, threats
                 )
+                # A new retreat can use the dismount ability once when its
+                # cooldown allows it.
+                self._ability_pressed = False
             else:
                 # Keep one direction for the whole retreat so the stick does
                 # not swing left and right between ticks.
                 if not getattr(self, "_defense_retreat_dirs", None):
                     threats = attackers or near
-                    self._defense_retreat_dirs = defense_rules.retreat_directions(
+                    self._defense_retreat_dirs = self._retreat_directions(
                         snapshot, threats
                     )
             self._defense_retreat_kind = new_kind
@@ -5260,6 +4819,7 @@ class RadarGui(MarketTabMixin):
                 f"Auto defense: retreating ({self._defense_retreat_reason})"
             )
             self._try_heal_potion(snapshot, now)
+            self._update_retreat_dismount_ability(snapshot)
             return
         if was_retreating:
             self._defense_retreat_cooldown_until = (
@@ -5287,6 +4847,105 @@ class RadarGui(MarketTabMixin):
         else:
             self._defense_status("Auto defense: no hostile in range")
         self._try_heal_potion(snapshot, now)
+
+    def _retreat_directions(
+        self, snapshot: dict[str, Any], threats: list[dict[str, Any]]
+    ) -> list[str]:
+        """Return stick directions away from the threats on walkable ground.
+
+        The direct away direction comes first. When a no-walk zone or wall
+        blocks it, the best other direction away from the threats that stays
+        walkable for ``RETREAT_LOOKAHEAD_CELLS`` cells is used instead.
+        """
+        base = defense_rules.retreat_directions(snapshot, threats)
+        if not base or self._mask_is_missing():
+            return base
+        if getattr(self, "_walkable_grid", None) is None:
+            try:
+                self._ensure_walkable_grid()
+            except (AttributeError, TypeError, ValueError):
+                return base
+        grid_data = getattr(self, "_walkable_grid", None)
+        width = int(getattr(self, "_grid_width", 0) or 0)
+        height = int(getattr(self, "_grid_height", 0) or 0)
+        bounds = getattr(getattr(self, "_map_alignment", None), "active_bounds", None)
+        if (
+            grid_data is None
+            or bounds is None
+            or width <= 0
+            or height <= 0
+            or len(grid_data) < height
+            or any(len(row) < width for row in grid_data[:height])
+        ):
+            return base
+        local_player = snapshot.get("localPlayer") or {}
+        try:
+            lx = float(local_player.get("x"))
+            ly = float(local_player.get("y"))
+        except (TypeError, ValueError):
+            return base
+        gx, gy = world_to_grid(
+            lx,
+            ly,
+            center_x=bounds.center_x,
+            center_y=bounds.center_y,
+            extent=bounds.extent,
+            grid_width=width,
+            grid_height=height,
+        )
+        start_cell = (int(math.floor(gx)), int(math.floor(gy)))
+        if not (0 <= start_cell[0] < width and 0 <= start_cell[1] < height):
+            return base
+        candidates = defense_rules.retreat_direction_candidates(snapshot, threats)
+        best_dirs: list[str] | None = None
+        best_clear = 0
+        for dirs in candidates:
+            vx = (1 if "right" in dirs else 0) - (1 if "left" in dirs else 0)
+            vy = (1 if "down" in dirs else 0) - (1 if "up" in dirs else 0)
+            if vx == 0 and vy == 0:
+                continue
+            clear = self._retreat_clear_cells(
+                grid_data, width, height, start_cell, vx, vy
+            )
+            if clear >= RETREAT_LOOKAHEAD_CELLS:
+                return list(dirs)
+            if clear > best_clear:
+                best_clear = clear
+                best_dirs = list(dirs)
+        if best_dirs is not None and best_clear > 0:
+            return best_dirs
+        return base
+
+    @staticmethod
+    def _retreat_clear_cells(
+        grid_data: Grid,
+        width: int,
+        height: int,
+        start_cell: tuple[int, int],
+        vx: int,
+        vy: int,
+    ) -> int:
+        """Return how many route cells a retreat direction stays walkable."""
+        start_x, start_y = start_cell
+        clear = 0
+        for step in range(1, RETREAT_LOOKAHEAD_CELLS + 1):
+            px = start_x + vx * (step - 1)
+            py = start_y + vy * (step - 1)
+            nx = start_x + vx * step
+            ny = start_y + vy * step
+            if not (0 <= nx < width and 0 <= ny < height):
+                break
+            if not grid_data[ny][nx]:
+                break
+            if vx != 0 and vy != 0:
+                side_a = (px, ny)
+                side_b = (nx, py)
+                if side_a != start_cell and not grid_data[side_a[1]][side_a[0]]:
+                    break
+                if side_b != start_cell and not grid_data[side_b[1]][side_b[0]]:
+                    break
+            clear = step
+        return clear
 
     def _update_auto_defense(self, snapshot: dict[str, Any]) -> bool:
         """Run the auto defense rule on every poll, or nothing when it is off."""
@@ -5848,6 +5507,56 @@ class RadarGui(MarketTabMixin):
         mounted = _mounted_value(snapshot)
         return "unknown" if mounted is None else str(mounted)
 
+    def _update_retreat_dismount_ability(self, snapshot: dict[str, Any]) -> bool:
+        """Press LT during a retreat with the dismount ability cooldowns."""
+        if not getattr(self, "_defense_retreating", False):
+            return False
+        if not self._dismount_ability_on():
+            self._log_ability("switch off")
+            return False
+        self._ability_attacked = True
+        if getattr(self, "_ability_pressed", False):
+            mounted_text = self._ability_mount_text(snapshot)
+            self._log_ability(f"already pressed (mounted={mounted_text})")
+            return False
+        now = time.monotonic()
+        ready_at = getattr(self, "_ability_ready_at", None)
+        if ready_at is not None and now < ready_at:
+            mounted_text = self._ability_mount_text(snapshot)
+            self._log_ability(
+                f"dismount cooldown {ready_at - now:.1f} s (mounted={mounted_text})"
+            )
+            return False
+        cooldown = self._ability_cooldown_value()
+        last_press = getattr(self, "_ability_last_press_at", None)
+        if cooldown > 0.0 and last_press is not None and now - last_press < cooldown:
+            mounted_text = self._ability_mount_text(snapshot)
+            self._log_ability(
+                f"ability cooldown {cooldown - (now - last_press):.1f} s "
+                f"(mounted={mounted_text})"
+            )
+            return False
+        gamepad = self._virtual_gamepad
+        if gamepad is None:
+            self._log_ability(
+                f"no gamepad (mounted={self._ability_mount_text(snapshot)})"
+            )
+            return False
+        try:
+            gamepad.release()
+            gamepad.press_left_trigger()
+        except (OSError, RuntimeError, ValueError) as exc:
+            self._stop_auto_move(f"Dismount ability stopped: {exc}")
+            return False
+        self._ability_pressed = True
+        self._ability_last_press_at = now
+        self._ability_hold_until = now + ABILITY_PRESS_HOLD_SECONDS
+        self._log_ability(
+            f"retreat, mounted={self._ability_mount_text(snapshot)}", pressed=True
+        )
+        self._log("defense retreat dismount", "pressing LT")
+        return True
+
     def _update_dismount_ability(self, snapshot: dict[str, Any]) -> bool:
         """Press LT once at a node where the character is attacked.
 
@@ -5863,6 +5572,8 @@ class RadarGui(MarketTabMixin):
         if not self._dismount_ability_on():
             self._log_ability("switch off")
             return False
+        if getattr(self, "_defense_retreating", False):
+            return self._update_retreat_dismount_ability(snapshot)
         if not self._auto_move_enabled or self._auto_move_phase != "gathering":
             # The node is over, so its press is over too.
             self._clear_ability_node()

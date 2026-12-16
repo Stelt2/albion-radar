@@ -372,7 +372,7 @@ class DefenseStartTests(unittest.TestCase):
             [],
             [PLAYER],
             resources=[NODE],
-            under_attack=False,
+            under_attack=True,
             combat={"inCombat": True, "attackers": []},
         )
         gui._latest_snapshot = data
@@ -913,7 +913,7 @@ class DefenseFightEndTests(unittest.TestCase):
         self.assertEqual(gui._target_resource["id"], NODE["id"])
         self.assertIn("returning to", (gui._status_override or "").lower())
 
-    def test_fight_goes_on_with_another_hostile_after_a_kill(self) -> None:
+    def test_kill_does_not_switch_to_another_hostile(self) -> None:
         gui = defense_gui()
         self.start_defense(gui)
         after_kill = combat_snapshot(
@@ -923,10 +923,10 @@ class DefenseFightEndTests(unittest.TestCase):
             combat={"inCombat": True, "attackers": [50], "deadIds": [50]},
         )
         run_poll(gui, after_kill)
-        self.assertTrue(gui._defense_active)
-        self.assertTrue(gui._fight_active)
-        self.assertEqual(gui._defense_target_id, NEXT_ENEMY["id"])
-        self.assertEqual(gui._fight_target_id, NEXT_ENEMY["id"])
+        self.assertFalse(gui._defense_active)
+        self.assertFalse(gui._fight_active)
+        self.assertIsNone(gui._defense_target_id)
+        self.assertIsNone(gui._fight_target_id)
         self.assertEqual(gui._virtual_gamepad.count("bumper"), 1)
 
     def test_remount_then_walk_back_and_resume_the_same_node(self) -> None:
@@ -1601,6 +1601,166 @@ class DefensePostGatherMountTests(unittest.TestCase):
         self.assertEqual(gui._virtual_gamepad.count("bumper"), 2)
 
 
+class DefenseKillCastTests(unittest.TestCase):
+    SPELL = DEFAULT_ROTATION[0]
+
+    def _start_fight_with_cast(self, gui: RadarGui) -> dict:
+        start = combat_snapshot(
+            [ATTACKER, NEXT_ENEMY],
+            resources=[NODE],
+            mounted=False,
+            under_attack=False,
+        )
+        gui._latest_snapshot = start
+        gui._begin_gathering(start, NODE)
+        gui._virtual_gamepad.calls.clear()
+        gui._last_snapshot_received_at = time.monotonic()
+        hit = combat_snapshot(
+            [ATTACKER, NEXT_ENEMY],
+            resources=[NODE],
+            mounted=False,
+            under_attack=True,
+            combat={
+                "inCombat": True,
+                "attackers": [50],
+                "attackerAgesMs": {"50": 100},
+                "lastAttackerId": 50,
+            },
+        )
+        gui._latest_snapshot = hit
+        run_poll(gui, hit)
+        gui._update_casting(hit)
+        self.assertTrue(gui._defense_active)
+        self.assertEqual(gui._defense_target_id, ATTACKER["id"])
+        self.assertEqual(gui._virtual_gamepad.count("press"), 1)
+        self.assertIsNotNone(gui._cast_spec)
+        return hit
+
+    def test_target_death_stops_cast_and_does_not_pick_idle_mob(self) -> None:
+        gui = defense_gui()
+        self._start_fight_with_cast(gui)
+        killed = combat_snapshot(
+            [NEXT_ENEMY],
+            resources=[NODE],
+            mounted=False,
+            under_attack=False,
+            combat={
+                "inCombat": True,
+                "attackers": [50],
+                "attackerAgesMs": {"50": 100},
+                "lastAttackerId": 50,
+                "deadIds": [50],
+            },
+        )
+        gui._latest_snapshot = killed
+        gui._last_snapshot_received_at = time.monotonic()
+        # Same poll order as the app: fight state, defense, then casting.
+        run_poll(gui, killed)
+        gui._update_casting(killed)
+        self.assertFalse(gui._defense_active)
+        self.assertFalse(gui._fight_active)
+        self.assertIsNone(gui._defense_target_id)
+        self.assertIsNone(gui._fight_target_id)
+        self.assertIsNone(gui._cast_spec)
+        self.assertEqual(gui._virtual_gamepad.count("press"), 1)
+        # A second tick with the same stale kill feed must not start again.
+        run_poll(gui, killed)
+        gui._update_casting(killed)
+        self.assertFalse(gui._defense_active)
+        self.assertIsNone(gui._defense_target_id)
+        self.assertEqual(gui._virtual_gamepad.count("press"), 1)
+
+    def test_death_snapshot_cancels_a_pending_cast_press(self) -> None:
+        gui = defense_gui()
+        self._start_fight_with_cast(gui)
+        gui._spells = [
+            SimpleNamespace(
+                name="spell_1",
+                button="x",
+                cooldown=8.0,
+                cast_time=0.0,
+                enabled=True,
+                modifier=None,
+                confirm=True,
+            )
+        ]
+        gui._cast_spec = self.SPELL
+        gui._cast_confirmed = False
+        gui._cast_release_at = time.monotonic() - 1.0
+        killed = combat_snapshot(
+            [NEXT_ENEMY],
+            resources=[NODE],
+            mounted=False,
+            under_attack=False,
+            combat={
+                "inCombat": True,
+                "attackers": [50],
+                "attackerAgesMs": {"50": 100},
+                "lastAttackerId": 50,
+                "deadIds": [50],
+            },
+        )
+        gui._latest_snapshot = killed
+        gui._last_snapshot_received_at = time.monotonic()
+        # Cast release time is due, but validation runs first: no confirm.
+        gui._update_casting(killed)
+        self.assertIsNone(gui._cast_spec)
+        self.assertFalse(gui._cast_confirmed)
+        self.assertEqual(gui._virtual_gamepad.count("press"), 1)
+        self.assertIn(("release_button", "x"), gui._virtual_gamepad.calls)
+
+    def test_new_hit_from_another_mob_starts_defense_again(self) -> None:
+        gui = defense_gui()
+        self._start_fight_with_cast(gui)
+        killed = combat_snapshot(
+            [NEXT_ENEMY],
+            resources=[NODE],
+            mounted=False,
+            under_attack=False,
+            combat={
+                "inCombat": True,
+                "attackers": [50],
+                "attackerAgesMs": {"50": 100},
+                "lastAttackerId": 50,
+                "deadIds": [50],
+            },
+        )
+        gui._latest_snapshot = killed
+        run_poll(gui, killed)
+        gui._update_casting(killed)
+        self.assertFalse(gui._defense_active)
+        # The bot is back at the node gathering when the next mob hits.
+        gui._auto_move_phase = "gathering"
+        gui._gather_target = dict(NODE)
+        gui._gather_presses = 1
+        gui._combat_pause_active = False
+        gui._defense_resume_node_id = None
+        gui._next_action_at = 0.0
+        press_before = gui._virtual_gamepad.count("press")
+        new_hit = combat_snapshot(
+            [NEXT_ENEMY],
+            resources=[NODE],
+            mounted=False,
+            under_attack=True,
+            combat={
+                "inCombat": True,
+                "attackers": [52],
+                "attackerAgesMs": {"52": 100},
+                "lastAttackerId": 52,
+                "deadIds": [50],
+            },
+        )
+        gui._latest_snapshot = new_hit
+        gui._last_snapshot_received_at = time.monotonic()
+        run_poll(gui, new_hit)
+        gui._update_casting(new_hit)
+        self.assertTrue(gui._defense_active)
+        self.assertTrue(gui._fight_active)
+        self.assertEqual(gui._defense_target_id, NEXT_ENEMY["id"])
+        self.assertEqual(gui._fight_target_id, NEXT_ENEMY["id"])
+        self.assertEqual(gui._virtual_gamepad.count("press"), press_before + 1)
+
+
 class DefenseRetreatTests(unittest.TestCase):
     def test_low_health_retreats_away_and_does_not_cast(self) -> None:
         gui = defense_gui(retreat=40)
@@ -1641,6 +1801,81 @@ class DefenseRetreatTests(unittest.TestCase):
         run_poll(gui, data)
         self.assertTrue(gui._defense_retreating)
         self.assertIn("2 attackers", gui._status_override or "")
+
+    def test_retreat_avoids_a_no_walk_zone(self) -> None:
+        gui = defense_gui(retreat=50)
+        grid = [[True] * 200 for _ in range(200)]
+        # A pink no-walk area to the left of the player, where the direct
+        # away direction points (attacker is on the right).
+        for row in range(85, 120):
+            for col in range(85, 102):
+                grid[row][col] = False
+        gui._walkable_grid = grid
+        gui._grid_width = 200
+        gui._grid_height = 200
+        gui._mask_missing = False
+        attacker = dict(ATTACKER, x=15.0, y=12.5)
+        data = combat_snapshot(
+            [attacker],
+            resources=[NODE],
+            player=(12.5, 12.5),
+            health=300.0,
+            max_health=1000.0,
+            combat={"inCombat": True, "attackers": [50], "lastAttackerId": 50},
+        )
+        gui._latest_snapshot = data
+        gui._begin_gathering(data, NODE)
+        run_poll(gui, data)
+        self.assertTrue(gui._defense_retreating)
+        self.assertNotIn("left", gui._active_dirs)
+        self.assertIn(gui._active_dirs, (["up"], ["down"]))
+        # The chosen direction moves into a walkable cell.
+        step = (0, 1) if "down" in gui._active_dirs else (0, -1)
+        if "right" in gui._active_dirs:
+            step = (1, step[1])
+        elif "left" in gui._active_dirs:
+            step = (-1, step[1])
+        self.assertTrue(grid[102 + step[1]][102 + step[0]])
+
+    def test_retreat_presses_dismount_ability_with_cooldown(self) -> None:
+        gui = defense_gui(retreat=50)
+        gui._dismount_ability_enabled = SimpleNamespace(get=lambda: True)
+        gui._dismount_cooldown = SimpleNamespace(get=lambda: "0.0")
+        gui._ability_cooldown = SimpleNamespace(get=lambda: "0.0")
+        low = combat_snapshot(
+            [ATTACKER],
+            resources=[NODE],
+            mounted=False,
+            health=300.0,
+            max_health=1000.0,
+            combat={"inCombat": True, "attackers": [50], "lastAttackerId": 50},
+        )
+        gui._latest_snapshot = low
+        gui._begin_gathering(low, NODE)
+        gui._virtual_gamepad.calls.clear()
+        # The dismount cooldown still runs: no LT press yet.
+        gui._ability_ready_at = time.monotonic() + 5.0
+        run_poll(gui, low)
+        self.assertTrue(gui._defense_retreating)
+        self.assertEqual(gui._virtual_gamepad.count("lt"), 0)
+        # Cooldown over: one LT press while retreating.
+        gui._ability_ready_at = time.monotonic() - 0.1
+        run_poll(gui, low)
+        self.assertEqual(gui._virtual_gamepad.count("lt"), 1)
+        gui._update_dismount_ability(low)
+        self.assertEqual(gui._virtual_gamepad.count("lt"), 1)
+        # The ability cooldown blocks a press on the next retreat.
+        gui._ability_cooldown = SimpleNamespace(get=lambda: "30.0")
+        gui._ability_last_press_at = time.monotonic()
+        gui._defense_retreating = False
+        gui._defense_retreat_cooldown_until = None
+        run_poll(gui, low)
+        self.assertTrue(gui._defense_retreating)
+        self.assertEqual(gui._virtual_gamepad.count("lt"), 1)
+        # After the ability cooldown, the retreat presses LT again.
+        gui._ability_last_press_at = time.monotonic() - 31.0
+        run_poll(gui, low)
+        self.assertEqual(gui._virtual_gamepad.count("lt"), 2)
 
     def test_settings_helpers_clamp_and_normalize(self) -> None:
         self.assertEqual(defense_rules.clamp_retreat_percent(100, 30), 90)

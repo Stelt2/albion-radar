@@ -213,6 +213,65 @@ def retreat_directions(
     return dirs
 
 
+def retreat_direction_candidates(
+    snapshot: Mapping[str, Any], threats: list[dict[str, Any]]
+) -> list[tuple[str, ...]]:
+    """Return the eight retreat directions, most away from the threats first.
+
+    Each entry is a stick direction tuple in the same form as
+    :func:`retreat_directions`. The list is ordered by the dot product with the
+    away vector, so the direct away direction comes first and the walkable
+    fallback comes after it when the caller checks the no-walk grid.
+    """
+    local_player = snapshot.get("localPlayer") or {}
+    try:
+        lx = float(local_player.get("x"))
+        ly = float(local_player.get("y"))
+    except (TypeError, ValueError):
+        return []
+    if not threats:
+        return []
+    try:
+        ax = sum(float(item.get("x")) for item in threats) / len(threats)
+        ay = sum(float(item.get("y")) for item in threats) / len(threats)
+    except (TypeError, ValueError):
+        return []
+    dx = lx - ax
+    dy = ly - ay
+    length = math.hypot(dx, dy)
+    if not math.isfinite(length) or length <= 1e-6:
+        dx, dy = -1.0, 0.0
+    else:
+        dx /= length
+        dy /= length
+    vectors = (
+        (1, 0),
+        (-1, 0),
+        (0, 1),
+        (0, -1),
+        (1, 1),
+        (1, -1),
+        (-1, 1),
+        (-1, -1),
+    )
+    scored: list[tuple[float, int, tuple[str, ...]]] = []
+    for index, (vx, vy) in enumerate(vectors):
+        norm = math.hypot(vx, vy)
+        score = (vx * dx + vy * dy) / norm
+        dirs: list[str] = []
+        if vx > 0:
+            dirs.append("right")
+        elif vx < 0:
+            dirs.append("left")
+        if vy > 0:
+            dirs.append("down")
+        elif vy < 0:
+            dirs.append("up")
+        scored.append((score, index, tuple(dirs)))
+    scored.sort(key=lambda item: (-item[0], item[1]))
+    return [dirs for _, _, dirs in scored]
+
+
 def normalize_potion_button(value: Any) -> str:
     """Return a saved potion button, or ``off`` for a bad value."""
     if isinstance(value, str) and value in POTION_BUTTON_CHOICES:

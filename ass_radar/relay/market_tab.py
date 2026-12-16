@@ -238,7 +238,6 @@ class MarketTabMixin:
         )
         canvas.pack(side=tk.LEFT, fill=tk.BOTH, expand=True)
         scrollbar.configure(command=canvas.yview)
-        self._market_canvas = canvas
         holder = tk.Frame(canvas, bg=BG)
         self._market_window = canvas.create_window((0, 0), window=holder, anchor="nw")
         holder.bind(
@@ -686,7 +685,6 @@ class MarketTabMixin:
         """Recompute the sell profit with or without the 2.5% fee."""
         self._schedule_settings_save()
         self._find_flips()
-        self._render_flips()
 
     # -- flips and table ------------------------------------------------
 

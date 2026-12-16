@@ -76,7 +76,6 @@ OVERLAY_ALERT_MAX_CHARS = 34
 OVERLAY_SCREEN_MARGIN = 12
 OVERLAY_NOTE = "The overlay needs the game in windowed or borderless mode."
 
-ALERT_KINDS = ("player", "rare", "attack")
 ALERT_LABELS = {"player": "PLAYER", "rare": "RARE", "attack": "ATTACK"}
 ALERT_COLORS = {"player": DANGER, "rare": WARNING, "attack": DANGER}
 
