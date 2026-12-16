@@ -6,6 +6,7 @@ import json
 import pathlib
 import sys
 import threading
+import time
 from dataclasses import dataclass
 from typing import Any, Callable, Literal
 
@@ -14,6 +15,55 @@ from ass_radar.relay.processor import RelayPhotonProcessor
 
 ClientAddress = tuple[Any, ...]
 OutputMode = Literal["human", "snapshot", "raw"]
+
+
+def item_event_logger(path: pathlib.Path) -> Callable[[dict[str, Any]], None]:
+    """Return a callback that writes item related events to ``path``."""
+    try:
+        handle = path.open("a", encoding="utf-8", buffering=1)
+    except OSError as exc:
+        print(f"item log disabled: {exc}", file=sys.stderr, flush=True)
+        return lambda _event: None
+    print(f"item log: {path.resolve()}", flush=True)
+    lock = threading.Lock()
+    written = [0]
+    quiet = {3, 6, 7, 8, 11, 12, 39, 40, 46, 47, 58, 59, 60, 61, 91, 123}
+
+    def log(event: dict[str, Any]) -> None:
+        if written[0] >= 2000:
+            return
+        parameters = event.get("parameters")
+        if not isinstance(parameters, dict):
+            return
+        routed = event.get("code")
+        simple: dict[str, Any] = {}
+        for key, value in parameters.items():
+            try:
+                number = int(key)
+            except (TypeError, ValueError):
+                continue
+            if number == 252:
+                if isinstance(value, int) and not isinstance(value, bool):
+                    routed = value
+                continue
+            if isinstance(value, bool) or isinstance(value, (int, float)):
+                simple[str(number)] = value
+            elif isinstance(value, str):
+                simple[str(number)] = value[:40]
+            elif isinstance(value, (bytes, bytearray)):
+                simple[str(number)] = f"bytes:{len(value)}"
+        if not isinstance(routed, int) or routed in quiet:
+            return
+        line = json.dumps(
+            {"t": int(time.time() * 1000), "code": routed, "params": simple}, sort_keys=True
+        )
+        with lock:
+            if written[0] >= 2000:
+                return
+            written[0] += 1
+            handle.write(line + "\n")
+
+    return log
 
 
 def format_snapshot_human(snapshot: dict[str, Any]) -> str:
@@ -123,6 +173,7 @@ class UdpRelay(asyncio.DatagramProtocol):
         on_snapshot: Callable[[dict[str, Any]], None] | None = None,
         resolve_upstream: Callable[[ClientAddress], tuple[str, int] | None] | None = None,
         on_session_closed: Callable[[ClientAddress], None] | None = None,
+        event_hook: Callable[[dict[str, Any]], None] | None = None,
     ) -> None:
         self._upstream_host = upstream_host
         self._upstream_port = upstream_port
@@ -136,6 +187,7 @@ class UdpRelay(asyncio.DatagramProtocol):
             AndroidPhotonAdapter(
                 processor_factory=self._make_processor if verbose else RelayPhotonProcessor,
                 catalog_json=catalog_json,
+                event_hook=event_hook,
             )
             if output_mode in ("human", "snapshot")
             else None
@@ -377,6 +429,7 @@ async def serve_udp_relay(
     on_snapshot: Callable[[dict[str, Any]], None] | None = None,
     stop_event: asyncio.Event | None = None,
     on_loop_ready: Callable[[asyncio.AbstractEventLoop, asyncio.Event], None] | None = None,
+    event_hook: Callable[[dict[str, Any]], None] | None = None,
 ) -> None:
     normalized_upstream = None if upstream_host in (None, "", "auto") else upstream_host
     redirector = None
@@ -388,6 +441,7 @@ async def serve_udp_relay(
         catalog_json=catalog_json,
         verbose=verbose,
         on_snapshot=on_snapshot,
+        event_hook=event_hook,
     )
     if transparent:
         from ass_radar.relay.windows_redirect import WindowsUdpRedirector
@@ -482,6 +536,14 @@ def main() -> None:
         help="print per-packet relay and WinDivert debug logs",
     )
     parser.add_argument(
+        "--item-log",
+        type=pathlib.Path,
+        nargs="?",
+        const=pathlib.Path("item_events.log"),
+        default=None,
+        help="write the raw item events to a log file (default: item_events.log)",
+    )
+    parser.add_argument(
         "--gui",
         action="store_true",
         help="open a live Tkinter radar window",
@@ -492,9 +554,15 @@ def main() -> None:
         default=None,
         help="optional occupancy mask image or directory of {zone_id}.png masks for A* pathfinding",
     )
+    parser.add_argument(
+        "--game-path",
+        type=pathlib.Path,
+        default=None,
+        help="optional path to the game program or its folder, used by the GUI Start game button",
+    )
     args = parser.parse_args()
     if not args.transparent and args.upstream_host in (None, "", "auto"):
-        parser.error("--upstream-host is required unless --transparent is enabled")
+        parser.error("--upstream-host is required unless --transparent is set")
     if not 1 <= args.upstream_port <= 65535 or not 1 <= args.listen_port <= 65535:
         parser.error("UDP ports must be between 1 and 65535")
     if args.idle_timeout <= 0:
@@ -502,8 +570,9 @@ def main() -> None:
     if args.gui and args.output == "raw":
         parser.error("--gui requires --output human or snapshot")
     catalog_json = args.catalog.read_text(encoding="utf-8") if args.catalog is not None else None
+    event_hook = item_event_logger(args.item_log) if args.item_log is not None else None
     if args.gui:
-        _run_with_gui(args, catalog_json=catalog_json)
+        _run_with_gui(args, catalog_json=catalog_json, event_hook=event_hook)
         return
     try:
         asyncio.run(
@@ -517,17 +586,30 @@ def main() -> None:
                 output_mode=args.output,
                 catalog_json=catalog_json,
                 verbose=args.verbose,
+                event_hook=event_hook,
             )
         )
     except KeyboardInterrupt:
         pass
 
 
-def _run_with_gui(args: argparse.Namespace, *, catalog_json: str | None) -> None:
+def _run_with_gui(
+    args: argparse.Namespace,
+    *,
+    catalog_json: str | None,
+    event_hook: Callable[[dict[str, Any]], None] | None = None,
+) -> None:
     from ass_radar.relay.gui import RadarGui
+    from ass_radar.relay.market_feed import MARKET_FEED
 
+    MARKET_FEED.load()
     host_label = args.upstream_host or "auto"
-    gui = RadarGui(title=f"ass_radar — {host_label}:{args.upstream_port}", mask_path=args.mask)
+    title = f"ass_radar — {host_label}:{args.upstream_port}"
+    gui = RadarGui(
+        title=title,
+        mask_path=args.mask,
+        game_path=args.game_path,
+    )
     loop_holder: dict[str, Any] = {}
     loop_ready = threading.Event()
 
@@ -552,6 +634,7 @@ def _run_with_gui(args: argparse.Namespace, *, catalog_json: str | None) -> None
                     verbose=args.verbose,
                     on_snapshot=gui.update_snapshot,
                     on_loop_ready=on_loop_ready,
+                    event_hook=event_hook,
                 )
             )
         except Exception as exc:

@@ -27,6 +27,14 @@ htmlcov/
 .idea/
 .DS_Store
 Thumbs.db
+*.swp
+*~
+
+# Scratch / backups
+*.bak
+*.orig
+*.rej
+*.old
 
 # Tool state
 .freebuff/

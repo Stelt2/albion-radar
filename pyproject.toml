@@ -32,6 +32,9 @@ gamepad-windows = ["vgamepad>=0.1.0; sys_platform == 'win32'"]
 [tool.setuptools]
 include-package-data = true
 
+[tool.setuptools.package-data]
+"ass_radar.relay" = ["data/*.txt", "data/*.md"]
+
 [tool.setuptools.packages.find]
 include = ["ass_radar*"]
 

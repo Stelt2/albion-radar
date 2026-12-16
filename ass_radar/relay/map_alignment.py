@@ -12,8 +12,9 @@ from typing import Any
 from PIL import Image
 
 IMAGE_EXTENSIONS = (".webp", ".png", ".jpg", ".jpeg", ".bmp")
-MAP_BG_HEX = "#1a1c23"
-MAP_BG_RGB = (26, 28, 35)
+MAP_BG_HEX = "#141216"
+MAP_BG_RGB = (20, 18, 22)
+# Same pink-purple as the GUI accent (``#D946EF``), so the height mask matches the theme.
 MASK_OVERLAY_RGB = (217, 70, 239)
 MASK_OVERLAY_ALPHA = 105
 DRAW_IMAGE_MAP_ROTATION_RAD = -0.785398  # -45 degrees
@@ -179,7 +180,7 @@ class DrawImageMapTransform:
         return (a, b, c_off, d, e, f)
 
     def render_map_image(self, image: Image.Image) -> Image.Image:
-        """Render ``image`` onto a ``viewport_width x viewport_height`` ``#1a1c23`` canvas."""
+        """Render ``image`` onto a ``viewport_width x viewport_height`` ``MAP_BG_HEX`` canvas."""
         coeffs = self.pillow_affine_coefficients(image.width, image.height)
         return image.transform(
             (self.viewport_width, self.viewport_height),
@@ -197,7 +198,7 @@ class DrawImageMapTransform:
         show_map: bool = True,
         show_overlay: bool = True,
     ) -> Image.Image | None:
-        """Render map background and/or transparent height-mask overlay onto ``#1a1c23``."""
+        """Render map background and/or transparent height-mask overlay onto ``MAP_BG_HEX``."""
         has_map = show_map and image is not None
         has_overlay = show_overlay and overlay is not None
         if not has_map and not has_overlay:
