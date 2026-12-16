@@ -160,5 +160,43 @@ class MinAmountRouteTests(unittest.TestCase):
         self.assertEqual(gui._active_dirs, [])
 
 
+class SharedNodeFilterTests(unittest.TestCase):
+    def _visible_resources(self, gui, data):
+        gui._show_resources = SimpleNamespace(get=lambda: True)
+        gui._show_mobs = SimpleNamespace(get=lambda: False)
+        gui._show_players = SimpleNamespace(get=lambda: False)
+        gui._show_chests = SimpleNamespace(get=lambda: False)
+        gui._show_objects = SimpleNamespace(get=lambda: False)
+        gui._display_tier_vars = {}
+        gui._display_enchant_vars = {}
+        return gui._visible_markers(data)["resources"]
+
+    def test_the_visible_list_and_the_route_pick_use_the_same_filter(self) -> None:
+        gui = make_gui()
+        gui._resource_filter = SimpleNamespace(get=lambda: "log")
+        gui._tier_vars = {
+            "log": {
+                5: SimpleNamespace(get=lambda: True),
+                7: SimpleNamespace(get=lambda: False),
+            }
+        }
+        gui._enchant_vars = {}
+        gui._min_node_amount = SimpleNamespace(get=lambda: 4)
+        allowed = node(1, 10.0, 10.0, tier=5, amount=8, node_type="log")
+        wrong_type = node(2, 5.0, 10.0, tier=5, amount=8, node_type="ore")
+        wrong_tier = node(3, 6.0, 10.0, tier=7, amount=8, node_type="log")
+        low = node(4, 7.0, 10.0, tier=5, amount=4, node_type="log")
+        data = snapshot(
+            [allowed, wrong_type, wrong_tier, low], player=(0.0, 0.0)
+        )
+        visible = self._visible_resources(gui, data)
+        picked = gui._select_target_resource(data, 0.0, 0.0)
+        self.assertEqual([item["id"] for item in visible], [1])
+        self.assertIsNotNone(picked)
+        self.assertEqual(picked["id"], 1)
+        filtered = gui._filtered_node_resources(data)
+        self.assertEqual([item["id"] for item in filtered], [1])
+
+
 if __name__ == "__main__":
     unittest.main()

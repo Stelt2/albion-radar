@@ -1399,6 +1399,208 @@ class DefenseStaleHitTests(unittest.TestCase):
         self.assertIsNone(gui._cast_spec)
 
 
+class DefensePostGatherMountTests(unittest.TestCase):
+    def _next_node(self) -> dict:
+        return {
+            "id": 9,
+            "type": "log",
+            "tier": 5,
+            "x": 40.0,
+            "y": 40.0,
+            "amount": 8,
+        }
+
+    def test_fight_ends_node_finishes_mounts_then_walks_to_next_node(self) -> None:
+        gui = defense_gui()
+        gui._walkable_grid = [[True] * 200 for _ in range(200)]
+        gui._grid_zone_key = (None, None, False)
+        next_node = self._next_node()
+        start = combat_snapshot(
+            [],
+            resources=[dict(NODE, amount=6), next_node],
+            player=(10.0, 10.0),
+            mounted=False,
+            under_attack=False,
+            combat={
+                "inCombat": True,
+                "attackers": [],
+                "attackerAgesMs": {},
+                "lastAttackerId": None,
+            },
+        )
+        gui._latest_snapshot = start
+        gui._begin_gathering(start, NODE)
+        # State left behind by the ended fight during the gather.
+        gui._defense_dismounting = True
+        gui._defense_dismount_started_at = time.monotonic()
+        gui._defense_dismount_assumed = True
+        gui._defense_dismounted_by_defense = True
+        gui._defense_resume_node_id = NODE["id"]
+        gui._mount_returning = True
+        gui._mount_lost_position = (10.0, 10.0)
+        gui._mount_attempts = 1
+        gui._mount_press_at = time.monotonic() + 5.0
+        gui._walk_mount_ok = False
+        gui._active_dirs = ["right"]
+        gui._cast_spec = DEFAULT_ROTATION[0]
+        gui._cast_confirmed = False
+        gui._cast_release_at = time.monotonic() + 0.1
+        gui._virtual_gamepad.calls.clear()
+        # The fight is over (stale inCombat stays on) and the node is empty.
+        finished = combat_snapshot(
+            [],
+            resources=[dict(NODE, amount=0), next_node],
+            player=(10.0, 10.0),
+            mounted=False,
+            under_attack=False,
+            combat={
+                "inCombat": True,
+                "attackers": [],
+                "attackerAgesMs": {},
+                "lastAttackerId": None,
+            },
+        )
+        gui._latest_snapshot = finished
+        run_poll(gui, finished)
+        gui._update_resource_path(finished)
+        self.assertEqual(gui._auto_move_phase, "post_gather")
+        self.assertFalse(gui._defense_active)
+        self.assertFalse(gui._defense_dismounting)
+        self.assertIsNone(gui._defense_resume_node_id)
+        self.assertFalse(gui._mount_returning)
+        self.assertIsNone(gui._mount_lost_position)
+        self.assertEqual(gui._active_dirs, [])
+        self.assertIsNone(gui._cast_spec)
+        self.assertIn(("release_button", "x"), gui._virtual_gamepad.calls)
+        gui._remount_deadline = time.monotonic() - 1.0
+        bumpers = gui._virtual_gamepad.count("bumper")
+        # On foot after the node: press the mount key and wait.
+        gui._update_mount(finished)
+        gui._update_resource_path(finished)
+        self.assertEqual(gui._virtual_gamepad.count("bumper"), bumpers + 1)
+        self.assertEqual(gui._auto_move_phase, "post_gather")
+        self.assertEqual(gui._active_dirs, [])
+        gui._update_virtual_gamepad()
+        self.assertEqual(gui._virtual_gamepad.count("move"), 0)
+        # Feed shows mounted: no new press, travel to the next node starts.
+        mounted = combat_snapshot(
+            [],
+            resources=[next_node],
+            player=(10.0, 10.0),
+            mounted=True,
+            under_attack=False,
+            combat={
+                "inCombat": True,
+                "attackers": [],
+                "attackerAgesMs": {},
+                "lastAttackerId": None,
+            },
+        )
+        gui._latest_snapshot = mounted
+        self.assertFalse(gui._update_mount(mounted))
+        gui._update_resource_path(mounted)
+        self.assertEqual(gui._auto_move_phase, "travel")
+        self.assertEqual(gui._target_resource["id"], next_node["id"])
+        self.assertEqual(gui._virtual_gamepad.count("bumper"), bumpers + 1)
+        # The bot now walks to the next node.
+        x, y = 10.0, 10.0
+        for _ in range(400):
+            data = combat_snapshot(
+                [],
+                resources=[next_node],
+                player=(x, y),
+                mounted=True,
+                under_attack=False,
+                combat={
+                    "inCombat": True,
+                    "attackers": [],
+                    "attackerAgesMs": {},
+                    "lastAttackerId": None,
+                },
+            )
+            gui._latest_snapshot = data
+            self.assertFalse(gui._update_combat_pause(data))
+            gui._update_auto_defense(data)
+            self.assertFalse(gui._update_mount(data))
+            self.assertTrue(gui._ensure_mounted_for_walk(data))
+            gui._update_resource_path(data)
+            gui._update_virtual_gamepad()
+            if gui._auto_move_phase == "gathering":
+                break
+            dirs = list(gui._active_dirs)
+            self.assertTrue(dirs, f"stopped while walking at {(x, y)}")
+            if "right" in dirs:
+                x += 0.5
+            if "left" in dirs:
+                x -= 0.5
+            if "down" in dirs:
+                y += 0.5
+            if "up" in dirs:
+                y -= 0.5
+        self.assertEqual(gui._auto_move_phase, "gathering")
+        self.assertEqual(gui._gather_target["id"], next_node["id"])
+        self.assertGreater(gui._virtual_gamepad.count("move"), 0)
+
+    def test_mount_press_is_retried_while_feed_still_shows_not_mounted(self) -> None:
+        gui = defense_gui()
+        gui._auto_move_phase = "post_gather"
+        gui._remount_deadline = time.monotonic() - 1.0
+        next_node = self._next_node()
+        data = combat_snapshot(
+            [],
+            resources=[next_node],
+            player=(10.0, 10.0),
+            mounted=False,
+            under_attack=False,
+            combat={
+                "inCombat": True,
+                "attackers": [],
+                "attackerAgesMs": {},
+                "lastAttackerId": None,
+            },
+        )
+        gui._latest_snapshot = data
+        gui._virtual_gamepad.calls.clear()
+        gui._update_mount(data)
+        gui._update_resource_path(data)
+        self.assertEqual(gui._virtual_gamepad.count("bumper"), 1)
+        self.assertEqual(gui._auto_move_phase, "post_gather")
+        self.assertEqual(gui._active_dirs, [])
+        self.assertGreater(gui._walk_mount_press_at, time.monotonic())
+        # A poll inside the mount wait does not press again or move.
+        gui._update_resource_path(data)
+        self.assertEqual(gui._virtual_gamepad.count("bumper"), 1)
+        self.assertEqual(gui._auto_move_phase, "post_gather")
+        gui._update_virtual_gamepad()
+        self.assertEqual(gui._virtual_gamepad.count("move"), 0)
+        # The wait ends and the feed still says not mounted: press again.
+        gui._walk_mount_press_at = time.monotonic() - 0.01
+        gui._update_resource_path(data)
+        self.assertEqual(gui._virtual_gamepad.count("bumper"), 2)
+        self.assertEqual(gui._auto_move_phase, "post_gather")
+        self.assertEqual(gui._active_dirs, [])
+        gui._update_virtual_gamepad()
+        self.assertEqual(gui._virtual_gamepad.count("move"), 0)
+        # Mounted arrives: no extra press, travel starts.
+        mounted = combat_snapshot(
+            [],
+            resources=[next_node],
+            player=(10.0, 10.0),
+            mounted=True,
+            under_attack=False,
+            combat={
+                "inCombat": True,
+                "attackers": [],
+                "attackerAgesMs": {},
+                "lastAttackerId": None,
+            },
+        )
+        gui._update_resource_path(mounted)
+        self.assertEqual(gui._auto_move_phase, "travel")
+        self.assertEqual(gui._target_resource["id"], next_node["id"])
+        self.assertEqual(gui._virtual_gamepad.count("bumper"), 2)
+
+
 class DefenseRetreatTests(unittest.TestCase):
     def test_low_health_retreats_away_and_does_not_cast(self) -> None:
         gui = defense_gui(retreat=40)

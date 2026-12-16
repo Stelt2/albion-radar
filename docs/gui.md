@@ -44,6 +44,7 @@ start. A settings file from before the blocks loads the defaults above. A saved
 The pinned **Repath** and **Start auto move** buttons stay at the bottom of the
 rail and are always visible. The combat controls are on the Combat tab, so the
 rail has no COMBAT or AUTO MOVE block.
+Starting auto move restores and focuses the game window when Windows permits it.
 
 The Settings tab holds the rest: the legend, the alerts, the sound, the log,
 **Node priority**, **Heightmap pad**, **Require mount to walk** and **Avoid

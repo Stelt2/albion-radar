@@ -188,6 +188,84 @@ def node_is_skipped_by_amount(node: object, minimum: object) -> bool:
     return amount <= normalize_min_node_amount(minimum)
 
 
+def node_tier_allowed(
+    node: Mapping[str, Any], ticked_tiers: Mapping[str, Iterable[int]] | None
+) -> bool:
+    """Return True when the node tier passes the ticked tiers.
+
+    A node shown as T4.1 has base tier 4 and enchantment 1, so the T4 box
+    matches it and the enchant boxes pick the ``.1`` part. A type with no
+    ticked tier allows every tier of that type.
+    """
+    if not ticked_tiers:
+        return True
+    chosen = ticked_tiers.get(str(node.get("type")))
+    if not chosen:
+        return True
+    try:
+        tier: int | None = int(node.get("tier"))
+    except (TypeError, ValueError):
+        tier = None
+    return tier is None or tier in {int(value) for value in chosen}
+
+
+def node_enchant_allowed(
+    node: Mapping[str, Any], ticked_enchants: Iterable[int] | None
+) -> bool:
+    """Return True when the node enchantment passes the ticked enchants.
+
+    No ticked enchantment allows every enchantment, base nodes included.
+    """
+    allowed = set()
+    for value in ticked_enchants or ():
+        try:
+            allowed.add(int(value))
+        except (TypeError, ValueError):
+            continue
+    if not allowed:
+        return True
+    try:
+        enchant = int(node.get("enchantment") or 0)
+    except (TypeError, ValueError):
+        enchant = 0
+    return enchant in allowed
+
+
+def filter_nodes(
+    nodes: Iterable[object] | None,
+    *,
+    allowed_types: Iterable[str] | None = None,
+    ticked_tiers: Mapping[str, Iterable[int]] | None = None,
+    ticked_enchants: Iterable[int] | None = None,
+    min_amount: object = None,
+) -> list[Mapping[str, Any]]:
+    """Return the resource nodes that pass the shared node filter.
+
+    The same filter is used by the GUI list, the route target and every node
+    pick: the node type selection, the tier ticks, the enchantment ticks and
+    the charge limit ``min_amount``. ``allowed_types`` of ``None`` allows every
+    type. ``min_amount`` of ``None`` turns the charge limit off.
+    """
+    allowed = (
+        None if allowed_types is None else {str(name) for name in allowed_types}
+    )
+    minimum = None if min_amount is None else normalize_min_node_amount(min_amount)
+    filtered: list[Mapping[str, Any]] = []
+    for item in nodes or ():
+        if not isinstance(item, Mapping):
+            continue
+        if allowed is not None and item.get("type") not in allowed:
+            continue
+        if not node_tier_allowed(item, ticked_tiers):
+            continue
+        if not node_enchant_allowed(item, ticked_enchants):
+            continue
+        if minimum is not None and node_is_skipped_by_amount(item, minimum):
+            continue
+        filtered.append(item)
+    return filtered
+
+
 def node_rank(node: Mapping[str, Any], order: Sequence[str]) -> int:
     """Return the place of the node type in ``order``.
 

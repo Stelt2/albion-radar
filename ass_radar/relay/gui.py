@@ -28,7 +28,7 @@ from ass_radar.relay.alert_sound import (
 )
 from ass_radar.relay.casting import DEFAULT_ROTATION, CastSpec, CooldownTracker
 from ass_radar.relay import defense as defense_rules
-from ass_radar.relay.game_launcher import launch_game
+from ass_radar.relay.game_launcher import bring_game_to_front, launch_game
 from ass_radar.relay.gamepad import VirtualXboxGamepad
 from ass_radar.relay.market_feed import (
     MARKET_FEED,
@@ -52,8 +52,8 @@ from ass_radar.relay.node_priority import (
     NODE_ORDER_SETTING,
     PREFER_HIGHER_TIER_SETTING,
     NodeMemory,
+    filter_nodes,
     min_node_amount_from_settings,
-    node_is_skipped_by_amount,
     node_order_from_settings,
     normalize_min_node_amount,
     normalize_node_order,
@@ -3994,37 +3994,82 @@ class RadarGui(MarketTabMixin):
         ticked = {name for name, tiers in self._ticked_tiers().items() if tiers}
         if ticked:
             return ticked
-        value = self._resource_filter.get()
+        value = getattr(self, "_resource_filter", None)
+        getter = getattr(value, "get", None)
+        if callable(getter):
+            try:
+                value = getter()
+            except tk.TclError:
+                return None
         if value in RESOURCE_TYPES:
             return {value}
         return None
 
-    def _filtered_node_resources(
-        self, snapshot: Mapping[str, Any], *, apply_min_amount: bool = True
-    ) -> list[dict[str, Any]]:
-        """Return the resource nodes that pass the node filter of the pick.
+    def _node_filter_options(
+        self, *, apply_min_amount: bool = True, display: bool = False
+    ) -> dict[str, Any]:
+        """Return the keyword options for the shared node filter."""
+        if display:
+            return {
+                "allowed_types": None,
+                "ticked_tiers": self._display_ticked_tiers(),
+                "ticked_enchants": self._display_ticked_enchants(),
+                "min_amount": None,
+            }
+        return {
+            "allowed_types": self._filter_types(),
+            "ticked_tiers": self._ticked_tiers(),
+            "ticked_enchants": self._ticked_enchants(),
+            "min_amount": (
+                self._min_node_amount_value() if apply_min_amount else None
+            ),
+        }
 
-        The node type selection, the auto-move tier and enchantment ticks, and
-        the charge limit ``min_node_amount`` all apply here. The target and the
-        route read this same list, so the bot never walks to a node that the
-        pick would not choose.
+    def _filtered_node_resources(
+        self,
+        snapshot: Mapping[str, Any],
+        *,
+        apply_min_amount: bool = True,
+        display: bool = False,
+    ) -> list[dict[str, Any]]:
+        """Return the resource nodes that pass the shared node filter.
+
+        The node type selection, the tier ticks, the enchantment ticks and the
+        charge limit ``min_node_amount`` all live in :func:`filter_nodes`.
+        The GUI list, the route target and every pick read this same filter.
         """
-        ticked_tiers = self._ticked_tiers()
-        ticked_enchants = self._ticked_enchants()
-        allowed_types = self._filter_types()
-        minimum = self._min_node_amount_value()
-        filtered: list[dict[str, Any]] = []
-        for item in snapshot.get("resources") or []:
-            if not isinstance(item, Mapping):
+        return [
+            item
+            for item in filter_nodes(
+                snapshot.get("resources") or [],
+                **self._node_filter_options(
+                    apply_min_amount=apply_min_amount, display=display
+                ),
+            )
+        ]
+
+    def _allowed_node_by_id(
+        self,
+        snapshot: Mapping[str, Any],
+        node_id: Any,
+        *,
+        apply_min_amount: bool = True,
+        skip_empty: bool = False,
+    ) -> dict[str, Any] | None:
+        """Return the live node with ``node_id`` that passes the node filter."""
+        if node_id is None:
+            return None
+        for item in self._filtered_node_resources(
+            snapshot, apply_min_amount=apply_min_amount
+        ):
+            if item.get("id") != node_id:
                 continue
-            if allowed_types is not None and item.get("type") not in allowed_types:
-                continue
-            if not _item_matches_tiers(item, ticked_tiers, ticked_enchants):
-                continue
-            if apply_min_amount and node_is_skipped_by_amount(item, minimum):
-                continue
-            filtered.append(item)
-        return filtered
+            if skip_empty:
+                amount = _node_amount(snapshot, item)
+                if amount is not None and amount <= 0:
+                    return None
+            return dict(item)
+        return None
 
     def _target_node_visible(
         self,
@@ -4038,14 +4083,13 @@ class RadarGui(MarketTabMixin):
             return False
         if target.get("kind") == "point":
             return True
-        node_id = target.get("id")
-        if node_id is None:
-            return False
-        return any(
-            item.get("id") == node_id
-            for item in self._filtered_node_resources(
-                snapshot, apply_min_amount=apply_min_amount
+        return (
+            self._allowed_node_by_id(
+                snapshot,
+                target.get("id"),
+                apply_min_amount=apply_min_amount,
             )
+            is not None
         )
 
     def _clear_route_state(self) -> None:
@@ -4245,7 +4289,15 @@ class RadarGui(MarketTabMixin):
         self._clear_ability_node()
         self._under_attack_alert_active = False
         self._auto_move_button.configure(text="Stop auto move")
-        self.set_status("Auto movement active")
+        try:
+            focused = bring_game_to_front(getattr(self, "_game_process", None))
+        except OSError:
+            focused = False
+        self.set_status(
+            "Auto movement active"
+            if focused
+            else "Auto movement active; could not focus the game window"
+        )
         self._update_virtual_gamepad()
 
     def _ensure_virtual_gamepad(self) -> VirtualXboxGamepad | None:
@@ -4945,7 +4997,11 @@ class RadarGui(MarketTabMixin):
         return not self._defense_mounted_blocks(snapshot)
 
     def _defense_hit_while_walking(self, snapshot: dict[str, Any]) -> bool:
-        """Return True for an attack while the bot is only walking the route."""
+        """Return True for a fresh attack while the bot is only walking.
+
+        A stale ``inCombat`` flag or an old hit must not bypass the mount
+        check after a fight.
+        """
         if not self._auto_defense_on():
             return False
         if getattr(self, "_defense_active", False):
@@ -4954,13 +5010,8 @@ class RadarGui(MarketTabMixin):
             return False
         if getattr(self, "_auto_move_phase", None) not in ("travel", "post_gather"):
             return False
-        local_player = snapshot.get("localPlayer") or {}
         feed = defense_rules.combat_feed(snapshot)
-        return (
-            bool(local_player.get("underAttack"))
-            or bool(defense_rules.feed_attackers(feed))
-            or defense_rules.feed_in_combat(feed) is True
-        )
+        return self._defense_fresh_hit(snapshot, feed, time.monotonic())
 
     def _defense_in_combat(self, snapshot: dict[str, Any]) -> bool:
         """Return True while no remount may run."""
@@ -5306,20 +5357,12 @@ class RadarGui(MarketTabMixin):
         if node is not None and node.get("id") is not None:
             # The node was already gathered: finish it even when its charges
             # fell below the pick limit during the gather or the fight.
-            filtered_ids = {
-                item.get("id")
-                for item in self._filtered_node_resources(
-                    snapshot, apply_min_amount=False
-                )
-            }
-            for resource in snapshot.get("resources") or []:
-                if resource.get("id") == node.get("id"):
-                    amount = _node_amount(snapshot, resource)
-                    if node.get("id") in filtered_ids and (
-                        amount is None or amount > 0
-                    ):
-                        live = dict(resource)
-                    break
+            live = self._allowed_node_by_id(
+                snapshot,
+                node.get("id"),
+                apply_min_amount=False,
+                skip_empty=True,
+            )
         if live is not None:
             node_id = live.get("id")
             getattr(self, "_unreachable_ids", {}).pop(node_id, None)
@@ -5362,14 +5405,14 @@ class RadarGui(MarketTabMixin):
             # The saved node was skipped: do not retry it every tick.
             self._defense_resume_node_id = None
             return None
-        for resource in snapshot.get("resources") or []:
-            if resource.get("id") == node_id:
-                amount = _node_amount(snapshot, resource)
-                if self._target_node_visible(
-                    resource, snapshot, apply_min_amount=False
-                ) and (amount is None or amount > 0):
-                    return dict(resource)
-                break
+        live = self._allowed_node_by_id(
+            snapshot,
+            node_id,
+            apply_min_amount=False,
+            skip_empty=True,
+        )
+        if live is not None:
+            return live
         self._defense_resume_node_id = None
         return None
 
@@ -5696,11 +5739,6 @@ class RadarGui(MarketTabMixin):
             self._mount_gate_reset()
             return True
         if not self._auto_move_enabled:
-            self._mount_gate_reset()
-            return True
-        if self._defense_hit_while_walking(snapshot):
-            # The walk keeps going while a hit on the road is only tracked
-            # until the node; do not hold the stick for the mount check.
             self._mount_gate_reset()
             return True
         if self._defense_in_combat(snapshot):
@@ -6351,6 +6389,21 @@ class RadarGui(MarketTabMixin):
         # route line and the stick never follow it to the old node.
         self._clear_gather_state()
         self._clear_route_state()
+        # Drop old fight, defense, dismount and saved-node state before the
+        # post-gather mount step. A held cast button or old stick input must
+        # not block the mount key.
+        self._release_cast()
+        self._clear_defense_flags()
+        self._clear_fight()
+        self._clear_ability_node()
+        self._defense_resume_node_id = None
+        self._clear_mount_return()
+        self._last_mounted = None
+        self._combat_pause_active = False
+        self._fight_flag_latched = False
+        self._fight_last_health = None
+        self._active_dirs = []
+        self._active_speed = 1.0
         self._auto_move_phase = "post_gather"
         self._remount_deadline = time.monotonic() + POST_GATHER_DELAY_SECONDS
         self._log("gather end", status or "Resource depleted")
@@ -6390,6 +6443,84 @@ class RadarGui(MarketTabMixin):
         self.set_status(f"Next target: {_resource_label(target)}")
         return True
 
+    def _pick_resource(
+        self,
+        snapshot: Mapping[str, Any],
+        lpx: float,
+        lpy: float,
+        *,
+        exclude_ids: set[Any] | None = None,
+        keep_selected: bool = False,
+        report_empty: bool = True,
+        remember: bool = False,
+    ) -> dict[str, Any] | None:
+        """Return the best node from the shared node filter, or ``None``.
+
+        This is the one node pick for the next-node pick, the live route target
+        and the kept-target check. The shared filter decides the allowed nodes.
+        Blocked nodes are dropped here, and the smart pick scores the rest.
+        """
+        resources = snapshot.get("resources") or []
+        if not resources and keep_selected:
+            self._selected_resource_id = None
+            return None
+        allowed = self._filtered_node_resources(snapshot, apply_min_amount=False)
+        minimum = self._min_node_amount_value()
+        full = [item for item in filter_nodes(allowed, min_amount=minimum)]
+        now = time.monotonic()
+        if keep_selected:
+            present_ids = {
+                item.get("id") for item in resources if isinstance(item, Mapping)
+            }
+            unreachable = getattr(self, "_unreachable_ids", {})
+            self._unreachable_ids = {
+                key: stamp
+                for key, stamp in unreachable.items()
+                if key in present_ids and now - stamp < UNREACHABLE_RETRY_SECONDS
+            }
+            selected_id = self._selected_resource_id
+            if selected_id is not None:
+                full_ids = {item.get("id") for item in full}
+                selected = next(
+                    (item for item in full if item.get("id") == selected_id),
+                    None,
+                )
+                if (
+                    selected is not None
+                    and selected_id in full_ids
+                    and selected_id not in self._unreachable_ids
+                    and selected_id not in self._no_route_set()
+                ):
+                    return dict(selected)
+                self._selected_resource_id = None
+        excluded = set(exclude_ids or ())
+        unreachable_ids = getattr(self, "_unreachable_ids", {})
+        no_route = self._no_route_set()
+        allowed_unblocked = [
+            item
+            for item in allowed
+            if item.get("id") not in excluded
+            and item.get("id") not in unreachable_ids
+            and item.get("id") not in no_route
+        ]
+        candidates = [
+            item
+            for item in full
+            if item.get("id") not in excluded
+            and item.get("id") not in unreachable_ids
+            and item.get("id") not in no_route
+        ]
+        if allowed_unblocked and not candidates and report_empty:
+            self.set_status("No full enough node in view")
+        if not candidates:
+            return None
+        picked = self._pick_from_candidates(
+            candidates, lpx, lpy, snapshot=dict(snapshot)
+        )
+        if picked is not None and remember:
+            self._memory().remember_node(picked.get("id"), time.monotonic())
+        return picked
+
     def _select_next_resource(
         self,
         snapshot: dict[str, Any],
@@ -6399,32 +6530,15 @@ class RadarGui(MarketTabMixin):
         *,
         report_empty: bool = True,
     ) -> dict[str, Any] | None:
-        """Return the best allowed resource that is not in ``exclude_ids``.
-
-        A node at or below the charge limit is removed here, next to the tier
-        ticks, so the type order and the tier pick both see the same list. With
-        ``report_empty`` on, a view that holds only such nodes says so.
-        """
-        minimum = self._min_node_amount_value()
-        candidates = [
-            item
-            for item in self._filtered_node_resources(snapshot, apply_min_amount=False)
-            if item.get("id") not in exclude_ids
-            and item.get("id") not in self._unreachable_ids
-            and item.get("id") not in self._no_route_set()
-        ]
-        full_candidates = [
-            item for item in candidates if not node_is_skipped_by_amount(item, minimum)
-        ]
-        if candidates and not full_candidates and report_empty:
-            self.set_status("No full enough node in view")
-        candidates = full_candidates
-        if not candidates:
-            return None
-        picked = self._pick_from_candidates(candidates, lpx, lpy, snapshot=snapshot)
-        if picked is not None:
-            self._memory().remember_node(picked.get("id"), time.monotonic())
-        return picked
+        """Return the best allowed resource that is not in ``exclude_ids``."""
+        return self._pick_resource(
+            snapshot,
+            lpx,
+            lpy,
+            exclude_ids=exclude_ids,
+            report_empty=report_empty,
+            remember=True,
+        )
 
     def _memory(self) -> NodeMemory:
         """Return the node memory, and make it when a test skips ``__init__``."""
@@ -7901,55 +8015,14 @@ class RadarGui(MarketTabMixin):
             self._selected_resource_id = None
 
     def _select_target_resource(self, snapshot: dict[str, Any], lpx: float, lpy: float) -> dict[str, Any] | None:
-        resources = snapshot.get("resources") or []
-        if not resources:
-            self._selected_resource_id = None
-            return None
-        minimum = self._min_node_amount_value()
-        now = time.monotonic()
-        present_ids = {item.get("id") for item in resources}
-        self._unreachable_ids = {
-            key: stamp
-            for key, stamp in self._unreachable_ids.items()
-            if key in present_ids and now - stamp < UNREACHABLE_RETRY_SECONDS
-        }
-        filtered_ids = {
-            item.get("id")
-            for item in self._filtered_node_resources(snapshot, apply_min_amount=True)
-        }
-        if self._selected_resource_id is not None:
-            for item in resources:
-                if item.get("id") == self._selected_resource_id:
-                    if (
-                        item.get("id") in filtered_ids
-                        and item.get("id") not in self._unreachable_ids
-                        and item.get("id") not in self._no_route_set()
-                    ):
-                        return item
-                    break
-            self._selected_resource_id = None
-        # The live pick reads the smart score from the route and the snapshot.
-        # It does not remember a travel pick here: the same target is picked
-        # again on each poll until the gather starts, and the gather start
-        # records the node.
-
-        allowed = [
-            item
-            for item in self._filtered_node_resources(snapshot, apply_min_amount=False)
-            if item.get("id") not in self._unreachable_ids
-            and item.get("id") not in self._no_route_set()
-        ]
-        # The charge limit sits next to the tier ticks, so a node at or below
-        # it is never chosen and the bot never routes to it.
-        candidates = [
-            item for item in allowed if not node_is_skipped_by_amount(item, minimum)
-        ]
-        if allowed and not candidates:
-            self.set_status("No full enough node in view")
-        if not candidates:
-            return None
-
-        return self._pick_from_candidates(candidates, lpx, lpy, snapshot=snapshot)
+        """Return the kept target, or the best allowed node for the route."""
+        return self._pick_resource(
+            snapshot,
+            lpx,
+            lpy,
+            keep_selected=True,
+            report_empty=True,
+        )
 
     def _ticked_tiers(self) -> dict[str, set[int]]:
         """Return the ticked tiers per resource type; a missing type means all tiers."""
@@ -7957,17 +8030,25 @@ class RadarGui(MarketTabMixin):
             resource_type: {
                 tier for tier, variable in tiers.items() if variable.get()
             }
-            for resource_type, tiers in self._tier_vars.items()
+            for resource_type, tiers in getattr(self, "_tier_vars", {}).items()
         }
 
     def _ticked_enchants(self) -> set[int]:
         """Return the ticked enchantments; an empty set means every enchantment."""
-        return {value for value, variable in self._enchant_vars.items() if variable.get()}
+        return {
+            value
+            for value, variable in getattr(self, "_enchant_vars", {}).items()
+            if variable.get()
+        }
 
     def _display_ticked_enchants(self) -> set[int]:
         """Return the enchantments to draw; an empty set means every enchantment."""
         return {
-            value for value, variable in self._display_enchant_vars.items() if variable.get()
+            value
+            for value, variable in getattr(
+                self, "_display_enchant_vars", {}
+            ).items()
+            if variable.get()
         }
 
     def _display_ticked_tiers(self) -> dict[str, set[int]]:
@@ -7976,25 +8057,30 @@ class RadarGui(MarketTabMixin):
             resource_type: {
                 tier for tier, variable in tiers.items() if variable.get()
             }
-            for resource_type, tiers in self._display_tier_vars.items()
+            for resource_type, tiers in getattr(
+                self, "_display_tier_vars", {}
+            ).items()
         }
 
     def _visible_markers(
         self, snapshot: dict[str, Any]
     ) -> dict[str, list[dict[str, Any]]]:
-        """Return the markers the map may draw, with the view filters applied.
+        """Return the markers the map may draw, with the shared node filter.
 
-        This is the one place that applies the LAYERS switches and the RADAR
-        FILTER tiers. The canvas and the overlay both read this result, so a
-        hidden marker cannot show in one of them.
+        The resource list uses the same node filter as the pick: node type,
+        tier ticks, enchantment ticks and ``min_node_amount``. The RADAR FILTER
+        then hides the extra display choices. The canvas and the overlay both
+        read this result, so a hidden marker cannot show in one of them.
         """
-        display_tiers = self._display_ticked_tiers()
-        display_enchants = self._display_ticked_enchants()
-        shown_resources = [
-            item
-            for item in snapshot.get("resources") or []
-            if _item_matches_tiers(item, display_tiers, display_enchants)
-        ]
+        node_resources = self._filtered_node_resources(snapshot)
+        shown_resources = list(
+            filter_nodes(
+                node_resources,
+                **self._node_filter_options(
+                    apply_min_amount=False, display=True
+                ),
+            )
+        )
         return {
             "objects": (
                 list(snapshot.get("objects") or [])
@@ -8763,36 +8849,6 @@ def _mob_label(item: dict[str, Any]) -> str:
     if item.get("tier") is not None:
         return f"{name} T{item['tier']}"
     return str(name)
-
-
-def _item_matches_tiers(
-    item: dict[str, Any],
-    ticked_tiers: dict[str, set[int]],
-    ticked_enchants: set[int] | None = None,
-) -> bool:
-    """Return ``True`` when the item's base tier and enchantment are allowed.
-
-    A node shown as T4.1 has base tier 4 and enchantment 1, so the T4 box
-    matches it and the enchant boxes pick the ``.1`` part. A type with no
-    ticked tier allows every tier of that type. No ticked enchantment allows
-    every enchantment, base nodes included.
-    """
-    chosen = ticked_tiers.get(str(item.get("type")))
-    if chosen:
-        try:
-            tier: int | None = int(item.get("tier"))
-        except (TypeError, ValueError):
-            tier = None
-        if tier is not None and tier not in chosen:
-            return False
-    if ticked_enchants:
-        try:
-            enchant = int(item.get("enchantment") or 0)
-        except (TypeError, ValueError):
-            enchant = 0
-        if enchant not in ticked_enchants:
-            return False
-    return True
 
 
 def _route_length(
