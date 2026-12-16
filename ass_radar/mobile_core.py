@@ -1162,6 +1162,14 @@ class MobileDomainRouter:
             if entity_id not in bucket:
                 continue
             if bucket_name == 'mobs' and normalized <= 0:
+                combat = self._combat()
+                dead = combat.get('dead')
+                if not isinstance(dead, dict):
+                    dead = {}
+                    combat['dead'] = dead
+                if dead.get(entity_id) != now:
+                    dead[entity_id] = now
+                    changed = True
                 if self._remove_from(bucket_name, entity_id):
                     changed = True
                 continue

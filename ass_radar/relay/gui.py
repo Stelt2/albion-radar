@@ -4472,14 +4472,17 @@ class RadarGui(MarketTabMixin):
     def _defense_recent_attacker_ids(
         self, feed: dict[str, Any], now: float
     ) -> set[int]:
-        """Return attacker ids whose last hit is inside the hit lifetime."""
+        """Return live attacker ids whose last hit is inside the hit lifetime."""
         attackers = defense_rules.feed_attackers(feed)
+        dead = defense_rules.feed_dead_ids(feed)
         if not defense_rules.feed_has_attacker_ages(feed):
-            return set(attackers)
+            return {attacker_id for attacker_id in attackers if attacker_id not in dead}
         ages = defense_rules.feed_attacker_ages(feed)
         elapsed = self._defense_snapshot_elapsed(now)
         recent: set[int] = set()
         for attacker_id in attackers:
+            if attacker_id in dead:
+                continue
             age = ages.get(attacker_id)
             if age is None:
                 continue
@@ -4487,21 +4490,47 @@ class RadarGui(MarketTabMixin):
                 recent.add(attacker_id)
         return recent
 
+    def _defense_down_attacker_ids(
+        self, snapshot: dict[str, Any], attacker_ids: set[int]
+    ) -> set[int]:
+        """Return attacker ids that are dead or unconscious in the markers."""
+        down: set[int] = set()
+        for bucket in ("mobs", "players"):
+            for marker in snapshot.get(bucket) or []:
+                marker_id = marker.get("id")
+                if marker_id not in attacker_ids:
+                    continue
+                health = marker.get("health")
+                if (
+                    isinstance(health, (int, float))
+                    and not isinstance(health, bool)
+                    and float(health) <= 0.0
+                ):
+                    down.add(marker_id)
+        return down
+
     def _defense_fresh_hit(
         self, snapshot: dict[str, Any], feed: dict[str, Any], now: float
     ) -> bool:
-        """Return True when a hit happened within the hit lifetime.
+        """Return True when a live attacker hit the player recently.
 
         A fresh recorded attacker hit is enough, even when its id does not
-        match a nearby marker. When no attacker id is recorded, a fresh
-        ``underAttack`` value from the snapshot also counts. Stale hit ages
-        never count.
+        match a nearby marker. Dead or unconscious attackers do not count.
+        When no attacker id is recorded, a fresh ``underAttack`` value from
+        the snapshot also counts. Stale hit ages never count.
         """
+        attackers = defense_rules.feed_attackers(feed)
+        recent = self._defense_recent_attacker_ids(feed, now)
+        if recent:
+            down = self._defense_down_attacker_ids(snapshot, recent)
+            return bool(recent - down)
+        if attackers:
+            # The recorded hits are stale, or the attacker is dead or gone.
+            return False
+        local_player = snapshot.get("localPlayer") or {}
+        under_attack = bool(local_player.get("underAttack"))
         if defense_rules.feed_has_attacker_ages(feed):
-            if self._defense_recent_attacker_ids(feed, now):
-                return True
-            local_player = snapshot.get("localPlayer") or {}
-            if not bool(local_player.get("underAttack")):
+            if not under_attack:
                 return False
             last_damaged = local_player.get("lastDamagedMs")
             captured_at = snapshot.get("capturedAtMs")
@@ -4515,10 +4544,7 @@ class RadarGui(MarketTabMixin):
                 age += self._defense_snapshot_elapsed(now)
                 return age <= DEFENSE_ATTACKER_HIT_TTL_SECONDS
             return False
-        if self._defense_recent_attacker_ids(feed, now):
-            return True
-        local_player = snapshot.get("localPlayer") or {}
-        return bool(local_player.get("underAttack"))
+        return under_attack
 
     def _defense_live_attackers(
         self,
@@ -4696,15 +4722,9 @@ class RadarGui(MarketTabMixin):
             return False
         if not getattr(self, "_fight_active", False):
             if not hit:
-                if not (
-                    auto_defense
-                    and in_combat is True
-                    and self._near_hostiles(snapshot)
-                    and not has_ages
-                ):
-                    self._fight_flag_latched = False
-                    self._fight_last_health = None
-                    return False
+                self._fight_flag_latched = False
+                self._fight_last_health = None
+                return False
             elif under_attack and not attackers:
                 if getattr(self, "_fight_flag_latched", False):
                     health = _health_value(local_player)
@@ -4715,28 +4735,8 @@ class RadarGui(MarketTabMixin):
             self._begin_fight(snapshot)
             return True
         if self._fight_is_over(snapshot, now):
-            if (
-                auto_defense
-                and in_combat is not False
-                and self._defense_ready_to_target(snapshot)
-                and (
-                    not has_ages
-                    or bool(self._defense_live_attackers(snapshot, feed, now))
-                )
-            ):
-                # After a kill, go on with another hostile that is still here.
-                target = self._choose_defense_target(snapshot, feed)
-                current_id = getattr(self, "_fight_target_id", None)
-                if target is not None and target.get("id") != current_id:
-                    self._fight_target_id = target.get("id")
-                    self._fight_target_kind = target.get("kind")
-                    self._defense_target_id = target.get("id")
-                    self._defense_target_kind = target.get("kind")
-                    self._fight_flag_latched = False
-                    self._fight_last_health = _health_value(local_player)
-                    return True
-            # The flag can stay set after the fight. Hold it latched until it
-            # drops, so the next mob does not count as already engaged.
+            # Stop the fight here. Do not pick another hostile that is only
+            # standing nearby. A new hit starts a new fight.
             self._fight_flag_latched = under_attack
             self._fight_last_health = _health_value(local_player)
             self._clear_fight()
@@ -4879,17 +4879,9 @@ class RadarGui(MarketTabMixin):
             now = time.monotonic()
         if getattr(self, "_defense_retreating", False):
             return False
-        if defense_rules.feed_has_attacker_ages(feed):
-            if self._defense_live_attackers(snapshot, feed, now):
-                return False
-            if self._defense_target_alive(snapshot, feed, now):
-                return False
-            return True
-        if defense_rules.feed_in_combat(feed) is True:
+        if self._defense_live_attackers(snapshot, feed, now):
             return False
         if self._defense_target_alive(snapshot, feed, now):
-            return False
-        if self._near_hostiles(snapshot):
             return False
         return True
 
@@ -4915,14 +4907,15 @@ class RadarGui(MarketTabMixin):
         if now is None:
             now = time.monotonic()
         near = self._near_hostiles(snapshot)
-        if defense_rules.feed_has_attacker_ages(feed):
-            # Prefer the marker of a recent attacker, but a recorded hit id may
-            # not match a nearby marker. In that case fall back to the closest
-            # live hostile, as the old defense target pick did.
-            recent = self._defense_recent_attacker_ids(feed, now)
-            matched = [target for target in near if target["id"] in recent]
-            if matched:
-                near = matched
+        recent = self._defense_recent_attacker_ids(feed, now)
+        # Prefer the marker of a recent attacker. Only a fresh hit may fall
+        # back to the closest hostile when the recorded id has no marker of
+        # its own. An idle mob nearby is never a defense target.
+        matched = [target for target in near if target["id"] in recent]
+        if matched:
+            near = matched
+        elif not self._defense_fresh_hit(snapshot, feed, now):
+            return None
         current_id = getattr(self, "_defense_target_id", None)
         for target in near:
             if target["id"] == current_id:
