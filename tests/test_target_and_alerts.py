@@ -1,7 +1,6 @@
-"""Headless tests for the distance text, the rare alert and the debug log."""
+"""Headless tests for the distance text and the debug log."""
 
 import tempfile
-import threading
 import unittest
 from pathlib import Path
 from unittest.mock import patch
@@ -10,35 +9,12 @@ from ass_radar.relay.gui import RadarGui
 from ass_radar.relay.run_log import MAX_LOG_BYTES, append_log
 
 
-def _play_bell(sound, volume, *, bell=None):
-    """Fake sound player: count the alert without making a sound."""
-    if bell is not None:
-        bell()
-    return True
-
-
 class FakeVar:
     def __init__(self, value) -> None:
         self._value = value
 
     def get(self):
         return self._value
-
-
-class FakeRoot:
-    def __init__(self) -> None:
-        self.bells = 0
-
-    def bell(self) -> None:
-        self.bells += 1
-
-
-class FakeFrame:
-    def __init__(self) -> None:
-        self.bg = ""
-
-    def configure(self, **kwargs) -> None:
-        self.bg = kwargs.get("bg", self.bg)
 
 
 class NextTargetTextTests(unittest.TestCase):
@@ -81,74 +57,6 @@ class NextTargetTextTests(unittest.TestCase):
         gui._auto_move_phase = "travel"
         gui._path_arrived = True
         self.assertEqual(gui._next_target_line({"localPlayer": {"x": 0.0, "y": 0.0}}), "")
-
-
-class RareAlertTests(unittest.TestCase):
-    def setUp(self) -> None:
-        patcher = patch("ass_radar.relay.gui.play_alert", side_effect=_play_bell)
-        patcher.start()
-        self.addCleanup(patcher.stop)
-
-    def make_gui(self, enabled: bool = True) -> RadarGui:
-        gui = RadarGui.__new__(RadarGui)
-        gui._lock = threading.Lock()
-        gui._status_override = None
-        gui._dirty = False
-        gui._rare_alert_enabled = FakeVar(enabled)
-        gui._rare_alert_ids = {}
-        gui._rare_alert_started_at = None
-        gui._player_alert_active = False
-        gui._header_border = FakeFrame()
-        gui._root = FakeRoot()
-        gui._debug_log_enabled = FakeVar(False)
-        gui._last_action = "start"
-        return gui
-
-    @staticmethod
-    def rare_node() -> dict:
-        return {
-            "resources": [
-                {"id": 3, "kind": "resource", "type": "ore", "tier": 7, "x": 1.0, "y": 2.0}
-            ]
-        }
-
-    def test_rare_node_rings_once_and_shows_status(self) -> None:
-        gui = self.make_gui()
-        snapshot = self.rare_node()
-        gui._update_rare_alert(snapshot)
-        self.assertEqual(gui._root.bells, 1)
-        self.assertIn("Rare alert", gui._status_override)
-        self.assertIsNotNone(gui._rare_alert_started_at)
-        gui._update_rare_alert(snapshot)
-        self.assertEqual(gui._root.bells, 1)
-
-    def test_boss_mob_rings(self) -> None:
-        gui = self.make_gui()
-        snapshot = {
-            "mobs": [
-                {"id": 4, "kind": "mob", "label": "Ancient Boss", "x": 1.0, "y": 2.0}
-            ]
-        }
-        gui._update_rare_alert(snapshot)
-        self.assertEqual(gui._root.bells, 1)
-
-    def test_normal_node_does_not_ring(self) -> None:
-        gui = self.make_gui()
-        snapshot = {
-            "resources": [
-                {"id": 5, "kind": "resource", "type": "ore", "tier": 5, "x": 1.0, "y": 2.0}
-            ],
-            "mobs": [{"id": 6, "kind": "mob", "label": "Wolf", "x": 1.0, "y": 2.0}],
-        }
-        gui._update_rare_alert(snapshot)
-        self.assertEqual(gui._root.bells, 0)
-        self.assertIsNone(gui._status_override)
-
-    def test_switch_off_does_not_ring(self) -> None:
-        gui = self.make_gui(enabled=False)
-        gui._update_rare_alert(self.rare_node())
-        self.assertEqual(gui._root.bells, 0)
-        self.assertIsNone(gui._status_override)
 
 
 class RunLogTests(unittest.TestCase):

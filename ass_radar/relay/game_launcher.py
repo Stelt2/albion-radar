@@ -5,12 +5,17 @@ from __future__ import annotations
 import ctypes
 import os
 import subprocess
+import time
 from pathlib import Path
 
 GAME_EXE_NAME = "Albion-Online_BE.exe"
 INSTALL_FOLDER_NAMES = ("AlbionOnline", "Albion Online")
 _GW_OWNER = 4
 _SW_RESTORE = 9
+_VK_MENU = 0x12
+_KEYEVENTF_KEYUP = 0x0002
+FOCUS_ATTEMPTS = 8
+FOCUS_RETRY_DELAY_SECONDS = 0.18
 
 
 def _candidate_paths() -> list[Path]:
@@ -60,8 +65,21 @@ def launch_game(explicit_path: Path | None = None) -> tuple[Path, subprocess.Pop
     return executable, process
 
 
-def bring_game_to_front(process: subprocess.Popen[bytes] | None = None) -> bool:
-    """Restore and focus a visible game window, returning whether focus succeeded."""
+def bring_game_to_front(
+    process: subprocess.Popen[bytes] | None = None,
+    *,
+    attempts: int = FOCUS_ATTEMPTS,
+    retry_delay: float = FOCUS_RETRY_DELAY_SECONDS,
+) -> bool:
+    """Restore and focus a visible game window, returning whether focus succeeded.
+
+    Windows blocks a background process from taking the foreground directly.
+    Each attempt taps Alt to release the foreground lock, attaches the input
+    queue of the current thread to the foreground and target threads, then
+    brings the window to the top and calls SetForegroundWindow. Focus is
+    checked with GetForegroundWindow and the attempt is repeated until it
+    works or the attempts run out.
+    """
     if os.name != "nt":
         return False
 
@@ -102,8 +120,25 @@ def bring_game_to_front(process: subprocess.Popen[bytes] | None = None) -> bool:
     user32.EnumWindows.restype = wintypes.BOOL
     user32.ShowWindow.argtypes = (wintypes.HWND, ctypes.c_int)
     user32.ShowWindow.restype = wintypes.BOOL
+    user32.IsIconic.argtypes = (wintypes.HWND,)
+    user32.IsIconic.restype = wintypes.BOOL
     user32.SetForegroundWindow.argtypes = (wintypes.HWND,)
     user32.SetForegroundWindow.restype = wintypes.BOOL
+    user32.GetForegroundWindow.argtypes = ()
+    user32.GetForegroundWindow.restype = wintypes.HWND
+    user32.BringWindowToTop.argtypes = (wintypes.HWND,)
+    user32.BringWindowToTop.restype = wintypes.BOOL
+    user32.AttachThreadInput.argtypes = (wintypes.DWORD, wintypes.DWORD, wintypes.BOOL)
+    user32.AttachThreadInput.restype = wintypes.BOOL
+    user32.keybd_event.argtypes = (
+        wintypes.BYTE,
+        wintypes.BYTE,
+        wintypes.DWORD,
+        ctypes.c_size_t,
+    )
+    user32.keybd_event.restype = None
+    kernel32.GetCurrentThreadId.argtypes = ()
+    kernel32.GetCurrentThreadId.restype = wintypes.DWORD
 
     def is_game_process(pid: int) -> bool:
         if target_pid is not None and pid == target_pid:
@@ -140,5 +175,38 @@ def bring_game_to_front(process: subprocess.Popen[bytes] | None = None) -> bool:
         return False
 
     window = matching_windows[0]
-    user32.ShowWindow(window, _SW_RESTORE)
-    return bool(user32.SetForegroundWindow(window))
+
+    def tap_alt() -> None:
+        user32.keybd_event(_VK_MENU, 0, 0, 0)
+        user32.keybd_event(_VK_MENU, 0, _KEYEVENTF_KEYUP, 0)
+
+    for attempt in range(max(1, attempts)):
+        if user32.IsIconic(window):
+            user32.ShowWindow(window, _SW_RESTORE)
+        tap_alt()
+        if user32.GetForegroundWindow() == window:
+            return True
+
+        current_thread = kernel32.GetCurrentThreadId()
+        foreground = user32.GetForegroundWindow()
+        foreground_thread = (
+            user32.GetWindowThreadProcessId(foreground, None) if foreground else 0
+        )
+        target_thread = user32.GetWindowThreadProcessId(window, None)
+        attached: list[int] = []
+        for thread in (foreground_thread, target_thread):
+            if thread and thread != current_thread:
+                if user32.AttachThreadInput(current_thread, thread, True):
+                    attached.append(thread)
+        try:
+            user32.BringWindowToTop(window)
+            user32.SetForegroundWindow(window)
+        finally:
+            for thread in attached:
+                user32.AttachThreadInput(current_thread, thread, False)
+
+        if user32.GetForegroundWindow() == window:
+            return True
+        if attempt + 1 < max(1, attempts):
+            time.sleep(retry_delay)
+    return False

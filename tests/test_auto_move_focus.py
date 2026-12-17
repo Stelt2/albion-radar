@@ -1,9 +1,8 @@
 """Headless tests for focusing the game when auto move starts."""
 
-import ctypes
 import os
 import unittest
-from unittest.mock import Mock, patch
+from unittest.mock import Mock, call, patch
 
 from ass_radar.relay.gui import RadarGui
 from ass_radar.relay.game_launcher import bring_game_to_front
@@ -41,22 +40,33 @@ def make_gui(*, enabled: bool = False) -> RadarGui:
     return gui
 
 
+def make_window_mocks(*, game_pid: int = 456):
+    """Return user32 and kernel32 mocks that find one game window (123)."""
+    user32 = Mock()
+    kernel32 = Mock()
+    user32.IsWindowVisible.return_value = True
+    user32.IsIconic.return_value = False
+    user32.GetWindow.return_value = 0
+    user32.GetForegroundWindow.return_value = 999
+    kernel32.GetCurrentThreadId.return_value = 1
+
+    def get_window_thread_process_id(window, pid):
+        if pid is not None:
+            pid._obj.value = game_pid
+            return 0
+        return 10 if window == 999 else 20
+
+    user32.GetWindowThreadProcessId.side_effect = get_window_thread_process_id
+    user32.EnumWindows.side_effect = lambda callback, _parameter: callback(123, 0)
+    return user32, kernel32
+
+
 class AutoMoveFocusTests(unittest.TestCase):
     @unittest.skipUnless(os.name == "nt", "Windows window APIs are required")
     def test_game_window_is_restored_and_focused(self) -> None:
-        user32 = Mock()
-        kernel32 = Mock()
-        user32.IsWindowVisible.return_value = True
-        user32.GetWindow.return_value = 0
-        user32.SetForegroundWindow.return_value = True
-        user32.EnumWindows.side_effect = lambda callback, _parameter: callback(123, 0)
-        user32.GetWindowThreadProcessId.side_effect = (
-            lambda _window, pid: setattr(
-                ctypes.cast(pid, ctypes.POINTER(ctypes.c_ulong)).contents,
-                "value",
-                456,
-            )
-        )
+        user32, kernel32 = make_window_mocks()
+        user32.IsIconic.return_value = True
+        user32.GetForegroundWindow.side_effect = (999, 999, 123)
         process = Mock(pid=456)
 
         with patch(
@@ -68,6 +78,75 @@ class AutoMoveFocusTests(unittest.TestCase):
         self.assertTrue(focused)
         user32.ShowWindow.assert_called_once_with(123, 9)
         user32.SetForegroundWindow.assert_called_once_with(123)
+        self.assertEqual(user32.keybd_event.call_count, 2)
+
+    @unittest.skipUnless(os.name == "nt", "Windows window APIs are required")
+    def test_focus_retries_until_game_window_is_foreground(self) -> None:
+        user32, kernel32 = make_window_mocks()
+        user32.GetForegroundWindow.side_effect = [999, 999, 999, 999, 999, 123]
+        process = Mock(pid=456)
+
+        with patch(
+            "ass_radar.relay.game_launcher.ctypes.WinDLL",
+            side_effect=(user32, kernel32),
+        ), patch("ass_radar.relay.game_launcher.time.sleep") as sleep:
+            focused = bring_game_to_front(process, attempts=4, retry_delay=0.18)
+
+        self.assertTrue(focused)
+        user32.ShowWindow.assert_not_called()
+        self.assertEqual(user32.SetForegroundWindow.call_count, 2)
+        self.assertEqual(user32.BringWindowToTop.call_count, 2)
+        sleep.assert_called_once_with(0.18)
+
+    @unittest.skipUnless(os.name == "nt", "Windows window APIs are required")
+    def test_focus_attaches_to_foreground_thread_and_detaches(self) -> None:
+        user32, kernel32 = make_window_mocks()
+        user32.GetForegroundWindow.side_effect = (777, 777, 123)
+        user32.AttachThreadInput.return_value = True
+
+        def thread_ids(window, pid):
+            if pid is not None:
+                pid._obj.value = 456
+                return 0
+            return 5 if window == 777 else 6
+
+        user32.GetWindowThreadProcessId.side_effect = thread_ids
+        process = Mock(pid=456)
+
+        with patch(
+            "ass_radar.relay.game_launcher.ctypes.WinDLL",
+            side_effect=(user32, kernel32),
+        ):
+            focused = bring_game_to_front(process, attempts=3, retry_delay=0.0)
+
+        self.assertTrue(focused)
+        self.assertEqual(
+            user32.AttachThreadInput.call_args_list,
+            [
+                call(1, 5, True),
+                call(1, 6, True),
+                call(1, 5, False),
+                call(1, 6, False),
+            ],
+        )
+        user32.BringWindowToTop.assert_called_once_with(123)
+        user32.SetForegroundWindow.assert_called_once_with(123)
+
+    @unittest.skipUnless(os.name == "nt", "Windows window APIs are required")
+    def test_focus_returns_false_after_all_attempts_fail(self) -> None:
+        user32, kernel32 = make_window_mocks()
+        user32.GetForegroundWindow.return_value = 999
+        process = Mock(pid=456)
+
+        with patch(
+            "ass_radar.relay.game_launcher.ctypes.WinDLL",
+            side_effect=(user32, kernel32),
+        ), patch("ass_radar.relay.game_launcher.time.sleep") as sleep:
+            focused = bring_game_to_front(process, attempts=3, retry_delay=0.18)
+
+        self.assertFalse(focused)
+        self.assertEqual(user32.SetForegroundWindow.call_count, 3)
+        self.assertEqual(sleep.call_count, 2)
 
     def test_starting_auto_move_focuses_game_window(self) -> None:
         gui = make_gui()

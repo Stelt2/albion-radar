@@ -30,7 +30,6 @@ OLD_SETTINGS = {
     "path_to_resource": True,
     "combat_casting": False,
     "player_alert": True,
-    "rare_alert": False,
     "debug_log": True,
     "sound": "bell",
     "sound_volume": 60,

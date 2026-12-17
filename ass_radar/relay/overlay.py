@@ -45,7 +45,6 @@ from ass_radar.relay.ui_theme import (
     TEXT,
     TEXT_DIM,
     TEXT_FAINT,
-    WARNING,
     RoundedField,
     ValueSlider,
     blend_hex,
@@ -76,8 +75,8 @@ OVERLAY_ALERT_MAX_CHARS = 34
 OVERLAY_SCREEN_MARGIN = 12
 OVERLAY_NOTE = "The overlay needs the game in windowed or borderless mode."
 
-ALERT_LABELS = {"player": "PLAYER", "rare": "RARE", "attack": "ATTACK"}
-ALERT_COLORS = {"player": DANGER, "rare": WARNING, "attack": DANGER}
+ALERT_LABELS = {"player": "PLAYER", "attack": "ATTACK"}
+ALERT_COLORS = {"player": DANGER, "attack": DANGER}
 
 # Marker colours match ``gui.COLOR_*`` and the LEGEND section, so the overlay
 # and the map show the same colours.

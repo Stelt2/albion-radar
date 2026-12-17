@@ -47,8 +47,6 @@ PANEL_ACTIONS: tuple[str, ...] = (
     "overlay_off",
     "player_alert_on",
     "player_alert_off",
-    "rare_alert_on",
-    "rare_alert_off",
     "require_mount_on",
     "require_mount_off",
 )
@@ -61,8 +59,6 @@ PANEL_REPLIES: dict[str, str] = {
     "overlay_off": "overlay off",
     "player_alert_on": "player alert on",
     "player_alert_off": "player alert off",
-    "rare_alert_on": "rare node alert on",
-    "rare_alert_off": "rare node alert off",
     "require_mount_on": "require mount to walk on",
     "require_mount_off": "require mount to walk off",
 }
@@ -77,8 +73,6 @@ ACTION_NEEDS: dict[str, tuple[str, bool]] = {
     "overlay_off": ("overlay", False),
     "player_alert_on": ("player_alert", True),
     "player_alert_off": ("player_alert", False),
-    "rare_alert_on": ("rare_alert", True),
-    "rare_alert_off": ("rare_alert", False),
     "require_mount_on": ("require_mount", True),
     "require_mount_off": ("require_mount", False),
 }
@@ -90,8 +84,6 @@ ACTION_SKIP_REPLIES: dict[str, str] = {
     "overlay_off": "overlay is already off",
     "player_alert_on": "player alert is already on",
     "player_alert_off": "player alert is already off",
-    "rare_alert_on": "rare node alert is already on",
-    "rare_alert_off": "rare node alert is already off",
     "require_mount_on": "require mount to walk is already on",
     "require_mount_off": "require mount to walk is already off",
 }
@@ -506,7 +498,7 @@ function refresh(){
     var auto=document.getElementById('auto');
     if(auto){auto.textContent=s.auto_move?'running':'off';
       auto.className=s.auto_move?'value on':'value off';}
-    ['overlay','player_alert','rare_alert','require_mount'].forEach(function(key){
+    ['overlay','player_alert','require_mount'].forEach(function(key){
       var box=document.getElementById(key);
       if(box)box.checked=Boolean(s[key]);
     });
@@ -593,9 +585,6 @@ def _panel_html() -> str:
         "<label class=\"switch\"><span>Player alert</span>"
         "<input type=\"checkbox\" id=\"player_alert\" data-on=\"player_alert_on\" "
         "data-off=\"player_alert_off\"></label>"
-        "<label class=\"switch\"><span>Rare node alert</span>"
-        "<input type=\"checkbox\" id=\"rare_alert\" data-on=\"rare_alert_on\" "
-        "data-off=\"rare_alert_off\"></label>"
         "<label class=\"switch\"><span>Require mount to walk</span>"
         "<input type=\"checkbox\" id=\"require_mount\" data-on=\"require_mount_on\" "
         "data-off=\"require_mount_off\"></label>"

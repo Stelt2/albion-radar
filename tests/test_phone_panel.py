@@ -35,8 +35,6 @@ ALLOWED_STATE: dict[str, dict[str, Any]] = {
     "overlay_off": {"overlay": True},
     "player_alert_on": {"player_alert": False},
     "player_alert_off": {"player_alert": True},
-    "rare_alert_on": {"rare_alert": False},
-    "rare_alert_off": {"rare_alert": True},
     "require_mount_on": {"require_mount": False},
     "require_mount_off": {"require_mount": True},
 }
@@ -55,7 +53,6 @@ class FakeApp:
             "auto_move": False,
             "overlay": False,
             "player_alert": True,
-            "rare_alert": False,
             "require_mount": True,
         }
         if state:
@@ -157,7 +154,6 @@ class PinGateTests(PanelTestCase):
             "Repath",
             "Floating overlay",
             "Player alert",
-            "Rare node alert",
             "Require mount to walk",
         ):
             self.assertIn(label, body)

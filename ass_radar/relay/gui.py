@@ -207,12 +207,6 @@ PLAYER_ALERT_RANGE_MIN = 5.0
 PLAYER_ALERT_RANGE_MAX = 500.0
 PLAYER_ALERT_BELL_SECONDS = 5.0
 PLAYER_ALERT_BLINK_SECONDS = 0.4
-# Rare alert: a tier 7 or 8 node, or a mob with the word "boss" in its label,
-# rings the bell once and flashes the header border like the player alert.
-RARE_NODE_MIN_TIER = 7
-RARE_ALERT_FLASH_SECONDS = 2.0
-RARE_ALERT_MEMORY_SECONDS = 600.0
-RARE_ALERT_MAX_REMEMBERED = 1000
 # The walk speed is not measured yet (see TODO.md), so the time to the target
 # uses this rough value in map units per second.
 WALK_UNITS_PER_SECOND = 8.0
@@ -441,8 +435,6 @@ class RadarGui(MarketTabMixin):
         self._player_alert_lit = False
         self._player_alert_last_bell: float | None = None
         self._player_alert_last_blink = 0.0
-        self._rare_alert_ids: dict[tuple[Any, Any], float] = {}
-        self._rare_alert_started_at: float | None = None
         self._last_action = "start"
         self._logged_target_id: Any = None
         self._last_snapshot_received_at: float | None = None
@@ -588,7 +580,6 @@ class RadarGui(MarketTabMixin):
             value=defense_rules.DEFAULT_INTERRUPT_SPELL
         )
         self._player_alert_enabled = tk.BooleanVar(value=True)
-        self._rare_alert_enabled = tk.BooleanVar(value=False)
         self._debug_log_enabled = tk.BooleanVar(value=True)
         # The market watch is a debug aid, off by default and saved under
         # ``market_watch``. Its card starts closed.
@@ -617,7 +608,6 @@ class RadarGui(MarketTabMixin):
             "auto_move": False,
             "overlay": False,
             "player_alert": True,
-            "rare_alert": False,
             "require_mount": True,
         }
         # The overlay is off by default and saved under the ``overlay`` key.
@@ -628,7 +618,6 @@ class RadarGui(MarketTabMixin):
         self._overlay_opacity = tk.DoubleVar(value=float(DEFAULT_OVERLAY_OPACITY))
         self._overlay_settings = overlay_settings({})
         self._overlay: RadarOverlay | None = None
-        self._overlay_rare_text = ""
         self._rail_block_open = _rail_block_state({})
         self._resource_filter = tk.StringVar(value="all")
         self._node_order_var = tk.StringVar(value="")
@@ -1528,12 +1517,6 @@ class RadarGui(MarketTabMixin):
             self._player_alert_enabled,
             self._on_alert_setting_changed,
         ).pack(anchor="w")
-        self._check_button(
-            alerts,
-            "Rare node alert",
-            self._rare_alert_enabled,
-            self._on_alert_setting_changed,
-        ).pack(anchor="w")
         alert_row = tk.Frame(alerts, bg=alerts_bg)
         alert_row.pack(fill=tk.X, pady=(9, 0))
         tk.Label(
@@ -1979,7 +1962,6 @@ class RadarGui(MarketTabMixin):
             ("dismount_ability", self._dismount_ability_enabled),
             ("auto_defense", self._auto_defense_enabled),
             ("player_alert", self._player_alert_enabled),
-            ("rare_alert", self._rare_alert_enabled),
             ("debug_log", self._debug_log_enabled),
             ("market_watch", self._market_watch_enabled),
         ):
@@ -2293,7 +2275,6 @@ class RadarGui(MarketTabMixin):
             "heal_potion_button": self._heal_potion_button_value(),
             "interrupt_spell": self._interrupt_spell_value(),
             "player_alert": bool(self._player_alert_enabled.get()),
-            "rare_alert": bool(self._rare_alert_enabled.get()),
             "debug_log": bool(self._debug_log_enabled.get()),
             "market_watch": bool(self._market_watch_enabled.get()),
             "market_tax": self._market_tax_value(),
@@ -2553,9 +2534,6 @@ class RadarGui(MarketTabMixin):
         elif name == "player_alert":
             self._player_alert_enabled.set(value)
             self._on_alert_setting_changed()
-        elif name == "rare_alert":
-            self._rare_alert_enabled.set(value)
-            self._on_alert_setting_changed()
         elif name == "require_mount":
             self._require_mount_to_walk.set(value)
             self._on_mount_walk_setting_changed()
@@ -2570,7 +2548,6 @@ class RadarGui(MarketTabMixin):
             auto_move = bool(self._auto_move_enabled)
             overlay = bool(self._overlay_enabled.get())
             player_alert = bool(self._player_alert_enabled.get())
-            rare_alert = bool(self._rare_alert_enabled.get())
             require_mount = bool(self._require_mount_to_walk.get())
         except (tk.TclError, AttributeError):
             return
@@ -2590,7 +2567,6 @@ class RadarGui(MarketTabMixin):
             auto_move=auto_move,
             overlay=overlay,
             player_alert=player_alert,
-            rare_alert=rare_alert,
             require_mount=require_mount,
         )
 
@@ -2619,10 +2595,6 @@ class RadarGui(MarketTabMixin):
         local_player = (snapshot or {}).get("localPlayer") or {}
         now = time.monotonic()
         alerts: list[OverlayAlert] = []
-        if self._rare_alert_started_at is not None and (
-            now - self._rare_alert_started_at <= RARE_ALERT_FLASH_SECONDS
-        ):
-            alerts.append(OverlayAlert("rare", self._overlay_rare_text, now))
         if self._player_alert_active and self._player_alert_shown >= 0:
             alerts.append(
                 OverlayAlert("player", f"{self._player_alert_shown} units", now)
@@ -3416,70 +3388,6 @@ class RadarGui(MarketTabMixin):
         self.set_status(
             f"Sound test: {SOUND_LABELS[sound]} at {volume}%"
         )
-
-    def _update_rare_alert(self, snapshot: dict[str, Any] | None) -> None:
-        """Ring and flash when a rare node or a boss shows on the radar."""
-        now = time.monotonic()
-        if not self._rare_alert_enabled.get():
-            if self._rare_alert_started_at is not None:
-                self._rare_alert_started_at = now - RARE_ALERT_FLASH_SECONDS
-                self._paint_rare_alert(now)
-            return
-        found = self._find_rare_target(snapshot) if snapshot is not None else None
-        if found is not None:
-            key = (found.get("kind"), found.get("id"))
-            stamp = self._rare_alert_ids.get(key)
-            if stamp is None or now - stamp >= RARE_ALERT_MEMORY_SECONDS:
-                self._remember_rare_alert(key, now)
-                self._ring_bell()
-                self._rare_alert_started_at = now
-                self._overlay_rare_text = _rare_alert_label(found)
-                self._log("rare alert", _rare_alert_label(found))
-                self.set_status(f"Rare alert: {_rare_alert_label(found)}")
-        self._paint_rare_alert(now)
-
-    def _find_rare_target(self, snapshot: dict[str, Any]) -> dict[str, Any] | None:
-        """Return the first rare node or boss in the snapshot, or None."""
-        for resource in snapshot.get("resources") or []:
-            if _is_rare_resource(resource):
-                return resource
-        for mob in snapshot.get("mobs") or []:
-            if _is_boss_mob(mob):
-                return mob
-        return None
-
-    def _remember_rare_alert(self, key: tuple[Any, Any], now: float) -> None:
-        """Remember one alerted entity, and keep the memory small."""
-        self._rare_alert_ids = {
-            old_key: stamp
-            for old_key, stamp in self._rare_alert_ids.items()
-            if now - stamp < RARE_ALERT_MEMORY_SECONDS
-        }
-        if len(self._rare_alert_ids) >= RARE_ALERT_MAX_REMEMBERED:
-            self._rare_alert_ids.clear()
-        self._rare_alert_ids[key] = now
-
-    def _paint_rare_alert(self, now: float) -> None:
-        """Blink the header border like the player alert, then restore it."""
-        started = self._rare_alert_started_at
-        if started is None:
-            return
-        border = getattr(self, "_header_border", None)
-        if now - started >= RARE_ALERT_FLASH_SECONDS:
-            self._rare_alert_started_at = None
-            if border is not None and not self._player_alert_active:
-                try:
-                    border.configure(bg=BORDER_SOFT)
-                except tk.TclError:
-                    return
-            return
-        if border is None or self._player_alert_active:
-            return
-        lit = int((now - started) / PLAYER_ALERT_BLINK_SECONDS) % 2 == 0
-        try:
-            border.configure(bg=DANGER if lit else BORDER_SOFT)
-        except tk.TclError:
-            return
 
     def _update_feed_indicator(self) -> None:
         """Show whether radar snapshots are arriving, waiting, or stale."""
@@ -7381,7 +7289,6 @@ class RadarGui(MarketTabMixin):
             self._update_player_alert(snapshot)
         else:
             self._hide_player_alert()
-        self._update_rare_alert(snapshot)
         self._update_overlay(snapshot)
 
         if snapshot is not None:
@@ -8587,25 +8494,6 @@ def _walk_point_text(x: float, y: float, distance: float) -> str:
         f"Walking to point {round(float(x))}, {round(float(y))}, "
         f"{metres} m, about {seconds} s"
     )
-
-
-def _is_rare_resource(item: dict[str, Any]) -> bool:
-    """Return True for a tier 7 or 8 resource node."""
-    tier = item.get("tier")
-    return isinstance(tier, int) and not isinstance(tier, bool) and tier >= RARE_NODE_MIN_TIER
-
-
-def _is_boss_mob(item: dict[str, Any]) -> bool:
-    """Return True for a mob whose label holds the word ``boss``."""
-    label = item.get("label")
-    return isinstance(label, str) and "boss" in label.lower()
-
-
-def _rare_alert_label(item: dict[str, Any]) -> str:
-    """Return the map label of a rare node or a boss."""
-    if item.get("kind") == "mob":
-        return _mob_label(item)
-    return _resource_label(item)
 
 
 def _resource_label(item: dict[str, Any]) -> str:

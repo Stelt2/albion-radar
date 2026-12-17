@@ -280,7 +280,7 @@ class OverlaySettingsTests(unittest.TestCase):
 class OverlayAlertTests(unittest.TestCase):
     def test_the_newest_alert_wins(self) -> None:
         old = OverlayAlert("player", "24 units", 1.0)
-        new = OverlayAlert("rare", "T8 log", 2.0)
+        new = OverlayAlert("attack", "T8 log", 2.0)
         self.assertEqual(pick_alert((old, new)), new)
         self.assertEqual(pick_alert((new, old)), new)
 
@@ -304,7 +304,7 @@ class OverlayAlertTests(unittest.TestCase):
         self.assertEqual(alert_line(None), "")
 
     def test_a_long_alert_is_shortened(self) -> None:
-        line = alert_line(OverlayAlert("rare", "x" * 200, 1.0))
+        line = alert_line(OverlayAlert("player", "x" * 200, 1.0))
         self.assertLessEqual(len(line), OVERLAY_ALERT_MAX_CHARS)
         self.assertTrue(line.endswith("…"))
 
@@ -424,9 +424,9 @@ class OverlayTickTests(unittest.TestCase):
     def test_one_tick_draws_the_new_state_and_waits_again(self) -> None:
         window = FakeWindow()
         overlay = make_overlay(window=window)
-        overlay.update_state(OverlayState(alerts=(OverlayAlert("rare", "T8 log", 1.0),)))
+        overlay.update_state(OverlayState(alerts=(OverlayAlert("player", "T8 log", 1.0),)))
         overlay.tick()
-        self.assertIn("RARE · T8 log", overlay._canvas.texts())
+        self.assertIn("PLAYER · T8 log", overlay._canvas.texts())
         self.assertEqual(window.after_calls[0][0], OVERLAY_TICK_MS)
         self.assertEqual(len(window.after_calls), 1)
         self.assertEqual(overlay._after_id, "job-1")

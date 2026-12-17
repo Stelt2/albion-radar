@@ -51,7 +51,6 @@ New work that is not a bug.
 - [ ] Player count graph: show the number of players on the map over time, so crowded times are visible.
 - [ ] GUI: add an item watch list. Tick item names from item_names.txt, and the radar marks only those items.
 - [x] GUI: alert when a player comes within a set distance. Play a bell, flash the header and show the distance.
-- [x] Rare node alert: a sound and a flash when a rare node or a boss shows up on the radar.
 - [x] Overlay mode: a small always-on-top window that shows only the map and the alerts, so it does not cover the game. The window is `ass_radar/relay/overlay.py`, the OVERLAY rail section has the switch, the size and the opacity, and the values are saved under the `overlay` key.
 - [x] Distance and time to target: show how far the current node is and how long the walk to it takes.
 - [ ] Walk speed calibration: measure the real walking speed on each map, so the distance and time to target are correct.

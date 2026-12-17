@@ -123,8 +123,8 @@ LAYERS switches and the RADAR FILTER tiers once, and the canvas and the overlay
 both read that result. A node that is hidden in the main window is hidden in
 the overlay too.
 
-The bottom line shows the newest alert: the player distance, a rare node or boss,
-or `UNDER ATTACK`. The line reads `no alerts` when nothing is active.
+The bottom line shows the newest alert: the player distance or `UNDER ATTACK`.
+The line reads `no alerts` when nothing is active.
 
 The overlay paints on a timer of `OVERLAY_TICK_MS` (100 ms, about 10 frames per
 second). A snapshot only replaces the state it will draw, so a burst of updates
@@ -364,7 +364,7 @@ cards are taller than the window.
 | --- | --- |
 | RESOURCE FILTER | **Node priority** text field (`empty = nearest`), **Heightmap pad** 0 to 8 cells, **Skip nodes with 4 charges or less** 0 to 50, default 4 |
 | LEGEND | Colours of You, Players, Mobs, Resources, Chests, Objects |
-| ALERTS | **Player alert**, **Rare node alert**, **Range** |
+| ALERTS | **Player alert**, **Range** |
 | SOUND | Sound choice (`bell`, `low`, `mid`, `high`), **Volume** 0 to 100, **Mute**, **Test sound** |
 | LOG | **Debug log file**; one line per action in `~/.ass_radar/logs`. **Market watch** switch, off by default |
 | PHONE PANEL | **Phone panel** switch, the address for the phone, **PIN** of 4 digits |
@@ -388,8 +388,7 @@ market reply. Each line also goes to `~/.ass_radar/logs/run.log`. With the
 switch off the relay records nothing.
 
 **Player alert** plays a bell and flashes the header when another player comes
-inside the range. **Rare node alert** does the same for a tier 7 or 8 node or a
-boss. **Range** is in world units, 5 to 500, step 10, default 60.
+inside the range. **Range** is in world units, 5 to 500, step 10, default 60.
 
 The ALERTS card sits just above SOUND, so the alert settings and the sound
 settings stay together.
@@ -419,7 +418,7 @@ stop. With the switch off the app works as before.
 The page is one HTML file with its own inline CSS, dark like the window. It
 shows the status line, the session time, items per hour, the player count and
 whether auto move runs. It has **Start auto move**, **Stop**, **Repath**, and
-switches for **Floating overlay**, **Player alert**, **Rare node alert** and
+switches for **Floating overlay**, **Player alert** and
 **Require mount to walk**. Every 2 seconds it refreshes only the status block,
 so the buttons do not move.
 

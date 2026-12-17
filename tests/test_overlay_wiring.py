@@ -4,7 +4,6 @@ These tests build a ``RadarGui`` without ``__init__`` and patch ``RadarOverlay``
 so no Tk window opens.
 """
 
-import time
 import unittest
 from types import SimpleNamespace
 from unittest.mock import patch
@@ -76,7 +75,6 @@ def make_gui() -> RadarGui:
     gui._overlay_opacity = FakeVar(85.0)
     gui._overlay_settings = OverlaySettings()
     gui._overlay = None
-    gui._overlay_rare_text = ""
     gui._saves = 0
     gui._schedule_settings_save = lambda: setattr(gui, "_saves", gui._saves + 1)
     gui._show_map_background = FakeVar(True)
@@ -98,7 +96,6 @@ def make_gui() -> RadarGui:
     gui._pan_y = -0.5
     gui._player_alert_active = False
     gui._player_alert_shown = -1
-    gui._rare_alert_started_at = None
     gui._map_alignment = SimpleNamespace(
         active_bounds=DEFAULT_ZONE_BOUNDS,
         active_zone_id="zone-1",
@@ -246,16 +243,6 @@ class OverlayStateTests(unittest.TestCase):
         self.assertFalse(state.under_attack)
         self.assertEqual(state.players, ())
         self.assertEqual(state.alerts, ())
-
-    def test_a_rare_alert_reaches_the_alert_line(self) -> None:
-        gui = make_gui()
-        gui._overlay = FakeOverlay(gui._root)
-        gui._overlay_rare_text = "Ancient Enchantress T8"
-        gui._rare_alert_started_at = time.monotonic()
-        gui._update_overlay({"localPlayer": {}})
-        newest = pick_alert(gui._overlay.states[-1].alerts)
-        self.assertEqual(newest.kind, "rare")
-        self.assertEqual(newest.text, "Ancient Enchantress T8")
 
     def test_the_switch_off_feeds_nothing(self) -> None:
         gui = make_gui()

@@ -31,7 +31,6 @@ MOVED_LABELS = (
     "Test sound",
     "Debug log file",
     "Player alert",
-    "Rare node alert",
     "Range",
 )
 
@@ -485,7 +484,7 @@ class SettingsTabWidgetTests(unittest.TestCase):
             self.assertEqual(self.window.count(label), 1, label)
 
     def test_the_alert_controls_are_in_the_tab_and_not_the_rail(self) -> None:
-        for label in ("ALERTS", "Player alert", "Rare node alert", "Range"):
+        for label in ("ALERTS", "Player alert", "Range"):
             self.assertIn(label, self.tab)
             self.assertNotIn(label, self.rail)
 
