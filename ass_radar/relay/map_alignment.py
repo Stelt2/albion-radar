@@ -581,12 +581,12 @@ class MapAlignmentManager:
         self.mask_assets = MapAssetCache(resolved_masks_dir) if resolved_masks_dir is not None else None
         self.active_zone_id: str | None = None
         self.active_session_id: int | None = None
+        self._active_mask_override: Path | None = None
         self.active_metadata: ZoneMetadata | None = None
         self.active_image: Image.Image | None = None
         self.active_mask_image: Image.Image | None = None
         self.active_mask_overlay: Image.Image | None = None
         self.active_mask_is_explicit: bool = False
-        self._overlay_cache: dict[int, Image.Image] = {}
 
     def resolve_zone(self, zone_id: str | None) -> ZoneMetadata | None:
         if not zone_id:
@@ -607,12 +607,17 @@ class MapAlignmentManager:
         *,
         mask_override: Path | None = None,
     ) -> bool:
-        """Update active zone metadata and cached background/mask images when zone or session changes."""
+        """Update active map assets after a zone, session, or explicit mask change."""
         normalized_id = str(zone_id) if zone_id else None
-        if normalized_id == self.active_zone_id and session_id == self.active_session_id:
+        if (
+            normalized_id == self.active_zone_id
+            and session_id == self.active_session_id
+            and mask_override == self._active_mask_override
+        ):
             return False
         self.active_zone_id = normalized_id
         self.active_session_id = session_id
+        self._active_mask_override = mask_override
         self.active_metadata = self.resolve_zone(normalized_id)
         asset_key = (
             self.active_metadata.image_name or self.active_metadata.zone_id
@@ -621,15 +626,11 @@ class MapAlignmentManager:
         )
         self.active_image = self.assets.get_image(asset_key) if asset_key else None
         self.active_mask_image, self.active_mask_is_explicit = self._resolve_mask(asset_key, mask_override)
-        if self.active_mask_is_explicit and self.active_mask_image is not None:
-            cache_key = id(self.active_mask_image)
-            overlay = self._overlay_cache.get(cache_key)
-            if overlay is None:
-                overlay = build_height_mask_overlay(self.active_mask_image)
-                self._overlay_cache[cache_key] = overlay
-            self.active_mask_overlay = overlay
-        else:
-            self.active_mask_overlay = None
+        self.active_mask_overlay = (
+            build_height_mask_overlay(self.active_mask_image)
+            if self.active_mask_is_explicit and self.active_mask_image is not None
+            else None
+        )
         return True
 
     def _resolve_mask(self, asset_key: str | None, mask_override: Path | None) -> tuple[Image.Image | None, bool]:
